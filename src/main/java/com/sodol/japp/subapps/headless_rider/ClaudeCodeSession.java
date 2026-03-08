@@ -169,6 +169,7 @@ public class ClaudeCodeSession {
         cmd.add("stream-json");
         cmd.add("--verbose");
         cmd.add("--include-partial-messages");
+        cmd.add("--strict-mcp-config");
 
         if (model != null && !model.isEmpty()) {
             cmd.add("--model");
@@ -180,7 +181,7 @@ public class ClaudeCodeSession {
             cmd.add(sessionId);
         }
 
-        if (toolsEnabled) {
+         if (toolsEnabled) {
             if (mcpConfigPath != null && !mcpConfigPath.isEmpty()) {
                 cmd.add("--mcp-config");
                 cmd.add(mcpConfigPath);
