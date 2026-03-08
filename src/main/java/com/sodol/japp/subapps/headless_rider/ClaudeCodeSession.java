@@ -1,0 +1,282 @@
+package com.sodol.japp.subapps.headless_rider;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import java.io.BufferedReader;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
+import java.lang.invoke.MethodHandles;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * Wraps a Claude Code CLI session.
+ *
+ * Each call to {@link #send} spawns a short-lived {@code claude --print} process.
+ * The session ID from the first invocation is stored and passed via {@code --resume}
+ * for subsequent messages, maintaining conversation continuity.
+ *
+ * The process streams NDJSON to stdout. A reader thread parses each line and
+ * dispatches to callbacks. All callbacks fire on the reader thread — the caller
+ * is responsible for thread-safety (e.g. {@code Display.asyncExec}).
+ */
+public class ClaudeCodeSession {
+    private static final Logger log = LoggerFactory.getLogger(MethodHandles.lookup().lookupClass());
+
+    private static final ObjectMapper mapper = new ObjectMapper();
+
+    private final Path workingDirectory;
+
+    private String sessionId;
+    private final List<JsonNode> messageHistory = new ArrayList<>();
+    private final List<String> rawLines = new ArrayList<>();
+
+    // Current execution state
+    private Process currentProcess;
+    private Thread readerThread;
+    private volatile boolean busy;
+
+    /**
+     * Callbacks for a single execution. All fire on the reader thread.
+     */
+    public interface Callbacks {
+        /** Raw NDJSON line from stdout (for Raw tab). */
+        void onRawLine(String line);
+
+        /** Streaming text delta token. */
+        void onStreamDelta(String text);
+
+        /** Complete assistant message (text + tool_use blocks). */
+        void onAssistantMessage(JsonNode message);
+
+        /** Tool result message. */
+        void onToolResult(JsonNode message);
+
+        /** Session ID extracted from system init message. */
+        void onSessionId(String sessionId);
+
+        /** Result message — execution complete. Contains cost, usage, etc. */
+        void onResult(JsonNode result);
+
+        /** Process finished (EOF on stdout). */
+        void onDone();
+
+        /** Error during execution. */
+        void onError(String error);
+    }
+
+    public ClaudeCodeSession(Path workingDirectory) {
+        this.workingDirectory = workingDirectory;
+    }
+
+    public Path getWorkingDirectory() {
+        return workingDirectory;
+    }
+
+    public String getSessionId() {
+        return sessionId;
+    }
+
+    public void setSessionId(String sessionId) {
+        this.sessionId = sessionId;
+    }
+
+    public List<JsonNode> getMessageHistory() {
+        return messageHistory;
+    }
+
+    public List<String> getRawLines() {
+        return rawLines;
+    }
+
+    public boolean isBusy() {
+        return busy;
+    }
+
+    /**
+     * Send a message. Spawns a claude process, reads streaming response.
+     *
+     * @param prompt   the user message
+     * @param model    model alias: "opus", "sonnet", "haiku"
+     * @param toolsEnabled true for full tools, false for chat-only
+     * @param mcpConfigPath path to MCP config JSON (used when toolsEnabled), or null
+     * @param callbacks callbacks for streaming events
+     */
+    public void send(String prompt, String model, boolean toolsEnabled, String mcpConfigPath, Callbacks callbacks) {
+        if (busy) {
+            callbacks.onError("Session is busy");
+            return;
+        }
+
+        busy = true;
+
+        List<String> command = buildCommand(prompt, model, toolsEnabled, mcpConfigPath);
+        log.info("Executing: {}", String.join(" ", command));
+
+        try {
+            ProcessBuilder pb = new ProcessBuilder(command);
+            pb.directory(workingDirectory.toFile());
+            pb.redirectErrorStream(true);
+            //pb.redirectInput(ProcessBuilder.Redirect.from(new java.io.File("NUL")));
+            currentProcess = pb.start();
+            OutputStream stdin = currentProcess.getOutputStream();
+            stdin.close();
+
+            readerThread = new Thread(() -> readProcessOutput(currentProcess, callbacks), "cc-reader-" + hashCode());
+            readerThread.setDaemon(true);
+            readerThread.start();
+
+        } catch (Exception e) {
+            log.error("Failed to start claude process", e);
+            busy = false;
+            currentProcess = null;
+            callbacks.onError("Failed to start: " + e.getMessage());
+        }
+    }
+
+    /**
+     * Cancel the current execution by killing the process.
+     */
+    public void cancel() {
+        if (currentProcess != null && currentProcess.isAlive()) {
+            log.info("Cancelling execution");
+            currentProcess.descendants().forEach(ProcessHandle::destroyForcibly);
+            currentProcess.destroyForcibly();
+        }
+    }
+
+    /**
+     * Reset the session. Clears session ID and history. Next send starts a new conversation.
+     */
+    public void reset() {
+        cancel();
+        sessionId = null;
+        messageHistory.clear();
+        rawLines.clear();
+        log.info("Session reset");
+    }
+
+    private List<String> buildCommand(String prompt, String model, boolean toolsEnabled, String mcpConfigPath) {
+        List<String> cmd = new ArrayList<>();
+        cmd.add("claude");
+        cmd.add("--print");
+        cmd.add("--output-format");
+        cmd.add("stream-json");
+        cmd.add("--verbose");
+        cmd.add("--include-partial-messages");
+
+        if (model != null && !model.isEmpty()) {
+            cmd.add("--model");
+            cmd.add(model);
+        }
+
+        if (sessionId != null) {
+            cmd.add("--resume");
+            cmd.add(sessionId);
+        }
+
+        if (toolsEnabled) {
+            if (mcpConfigPath != null && !mcpConfigPath.isEmpty()) {
+                cmd.add("--mcp-config");
+                cmd.add(mcpConfigPath);
+            }
+        } else {
+            cmd.add("--allowed-tools");
+            cmd.add("");
+        }
+
+        cmd.add("--system-prompt");
+        cmd.add("This session is not about a software project. It is a chat.");
+
+        cmd.add(prompt);
+
+        return cmd;
+    }
+
+    private void readProcessOutput(Process process, Callbacks callbacks) {
+        try (BufferedReader reader = new BufferedReader(
+                new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8))) {
+
+            String line;
+            while ((line = reader.readLine()) != null) {
+                log.debug("CC stdout: {}", line);
+
+                if (line.isBlank()) continue;
+
+                rawLines.add(line);
+                callbacks.onRawLine(line);
+
+                try {
+                    JsonNode node = mapper.readTree(line);
+                    dispatch(node, callbacks);
+                } catch (Exception e) {
+                    log.warn("Failed to parse NDJSON line: {}", line, e);
+                }
+            }
+
+            // Wait for process to exit
+            int exitCode = process.waitFor();
+            log.info("Claude process exited with code {}", exitCode);
+
+        } catch (Exception e) {
+            if (busy) {
+                log.error("Error reading claude process output", e);
+                callbacks.onError("Read error: " + e.getMessage());
+            }
+        } finally {
+            busy = false;
+            currentProcess = null;
+            readerThread = null;
+            callbacks.onDone();
+        }
+    }
+
+    private void dispatch(JsonNode node, Callbacks callbacks) {
+        String type = node.path("type").asText("");
+        log.debug("Dispatch type={}", type);
+
+        switch (type) {
+            case "system" -> {
+                String sid = node.path("session_id").asText(null);
+                if (sid != null) {
+                    this.sessionId = sid;
+                    callbacks.onSessionId(sid);
+                    log.info("Session ID: {}", sid);
+                }
+            }
+
+            case "stream_event" -> {
+                JsonNode event = node.path("event");
+                if ("content_block_delta".equals(event.path("type").asText())) {
+                    JsonNode delta = event.path("delta");
+                    if ("text_delta".equals(delta.path("type").asText())) {
+                        String text = delta.path("text").asText("");
+                        if (!text.isEmpty()) {
+                            callbacks.onStreamDelta(text);
+                        }
+                    }
+                }
+            }
+
+            case "assistant" -> {
+                messageHistory.add(node);
+                callbacks.onAssistantMessage(node);
+            }
+
+            case "user" -> {
+                messageHistory.add(node);
+                callbacks.onToolResult(node);
+            }
+
+            case "result" -> {
+                messageHistory.add(node);
+                callbacks.onResult(node);
+            }
+        }
+    }
+}

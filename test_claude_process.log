@@ -1,0 +1,8 @@
+[19:02:56.091729200] Spawning: C:\Users\dsodo\.local\bin\claude.exe --print "Say hi"
+[19:02:56.138464400] PID: 8768
+[19:02:56.139468700] Calling getInputStream().read()...
+[19:03:04.159418400] read() returned: 123 (char: '{')
+[19:03:04.161417100] [LINE 1] "type":"result","subtype":"success","is_error":false,"duration_ms":2015,"duration_api_ms":1956,"num_turns":1,"result":"\n\nHello! How can I help you today? Do you have a task you'd like to work on in the headless_rider project?","stop_reason":"end_turn","session_id":"569b4e3c-d81c-4218-b336-ff488307d3a3","total_cost_usd":0.02076625,"usage":{"input_tokens":3,"cache_creation_input_tokens":2707,"cache_read_input_tokens":6065,"output_tokens":32,"server_tool_use":{"web_search_requests":0,"web_fetch_requests":0},"service_tier":"standard","cache_creation":{"ephemeral_1h_input_tokens":2707,"ephemeral_5m_input_tokens":0},"inference_geo":"","iterations":[],"speed":"standard"},"modelUsage":{"claude-opus-4-6":{"inputTokens":3,"outputTokens":32,"cacheReadInputTokens":6065,"cacheCreationInputTokens":2707,"webSearchRequests":0,"costUSD":0.02076625,"contextWindow":200000,"maxOutputTokens":32000}},"permission_denials":[],"fast_mode_state":"off","uuid":"a54e174a-7049-4a07-93f0-efe01f6532a4"}
+[19:03:04.787785500] EOF after 1 lines
+[19:03:04.811840900] Exit code: 0
+[19:03:04.811840900] Done

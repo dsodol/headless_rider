@@ -16,5 +16,6 @@ Read: `docs/ds_java_guide_v06.md`
 
 Read: `docs/claude_code_japp_usage_guide.md`
 
-
+Do not read any other files without reason.
+Never read any legacy sources without my explicit request.
 
