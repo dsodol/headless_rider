@@ -10,6 +10,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.lang.invoke.MethodHandles;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.Map;
@@ -21,18 +22,32 @@ public class HeadlessRiderSubapp extends Subapp {
     private final Map<String, HeadlessRiderFrame> openFrames = new HashMap<>();
     private int nextDisplayNumber = 1;
 
+    private static final String CHATS_DIR = "data_runtime/headless_rider_chats";
+
     private ToolbarButton toolbarButton;
     private MenuItem menuItem;
+    private SessionIndex sessionIndex;
+    private SessionListFrame sessionListFrame;
 
     public HeadlessRiderSubapp(App app) {
         super(app);
+        sessionListFrame = new SessionListFrame(this);
     }
 
     @Override
     public void initSubapp() {
+        Path chatsDir = app.getWorkingDirectory().resolve(CHATS_DIR);
+        sessionIndex = new SessionIndex(chatsDir);
+        sessionIndex.load();
+        sessionListFrame.refresh();
+
         createToolbarButton();
         createMenuItem();
         log.debug("HeadlessRiderSubapp initialized");
+    }
+
+    public SessionIndex getSessionIndex() {
+        return sessionIndex;
     }
 
     private void createToolbarButton() {
@@ -69,8 +84,47 @@ public class HeadlessRiderSubapp extends Subapp {
         openFrames.put(uuid, frame);
         app.route(frame, PanelName.CENTER_LEFT);
 
+        // Register in session index
+        if (sessionIndex != null) {
+            sessionIndex.addSession(uuid, dialog.getName(),
+                    dialog.getWorkingDirectory().toString(),
+                    java.time.LocalDateTime.now().format(Globals.TIMESTAMP_FORMAT),
+                    frame.getSessionFileName());
+            sessionListFrame.refresh();
+        }
+
         log.info("Created '{}' (uuid={}, wd={})", dialog.getName(), uuid, dialog.getWorkingDirectory());
         return frame;
+    }
+
+    public void openSession(String sessionId) {
+        // Already open — activate
+        HeadlessRiderFrame existing = openFrames.get(sessionId);
+        if (existing != null) {
+            app.activate(existing);
+            return;
+        }
+
+        // Look up in index
+        SessionIndex.SessionEntry entry = sessionIndex.findBySessionId(sessionId);
+        if (entry == null) {
+            log.warn("Session not found in index: {}", sessionId);
+            return;
+        }
+
+        int displayNum = nextDisplayNumber++;
+
+        HeadlessRiderFrame frame = new HeadlessRiderFrame(this);
+        frame.setFrameUuid(entry.sessionId);
+        frame.setDisplayNumber(displayNum);
+        frame.setChatName(entry.chatName);
+        frame.setWorkingDirectory(entry.workingDirectory);
+        frame.createContent();
+
+        openFrames.put(entry.sessionId, frame);
+        app.route(frame, PanelName.CENTER_LEFT);
+
+        log.info("Opened session '{}' (uuid={})", entry.chatName, entry.sessionId);
     }
 
     @Override

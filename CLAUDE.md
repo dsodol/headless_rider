@@ -1,5 +1,6 @@
 Use MCP to build this project.
 Internally it uses ant; for the project structure, check build.xml.
+The src for this project is in `src/`. DO NOT READ JAPP SRC WITHOUT GOOD REASON.
 
 DO NOT RUN APPS WITHOUT MY PERMISSION.
 

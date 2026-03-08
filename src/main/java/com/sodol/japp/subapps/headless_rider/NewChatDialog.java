@@ -41,6 +41,10 @@ public class NewChatDialog {
         GridData nameData = new GridData(SWT.FILL, SWT.CENTER, true, false);
         nameData.horizontalSpan = 2;
         nameText.setLayoutData(nameData);
+        if (defaultDirectory != null) {
+            nameText.setText(defaultDirectory.getFileName().toString());
+            nameText.selectAll();
+        }
 
         // Working directory
         Label dirLabel = new Label(shell, SWT.NONE);
@@ -63,7 +67,12 @@ public class NewChatDialog {
             }
             String selected = dd.open();
             if (selected != null) {
+                String oldDirName = shortDirName(dirText.getText().trim());
                 dirText.setText(selected);
+                if (nameText.getText().trim().equals(oldDirName)) {
+                    nameText.setText(shortDirName(selected));
+                    nameText.selectAll();
+                }
             }
         });
 
@@ -137,5 +146,10 @@ public class NewChatDialog {
 
     public Path getWorkingDirectory() {
         return workingDirectory;
+    }
+
+    private static String shortDirName(String path) {
+        if (path == null || path.isEmpty()) return "";
+        return Path.of(path).getFileName().toString();
     }
 }

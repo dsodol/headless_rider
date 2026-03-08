@@ -164,6 +164,7 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
     public void setChatName(String chatName) { this.chatName = chatName; }
     public String getWorkingDirectory() { return workingDirectory; }
     public void setWorkingDirectory(String workingDirectory) { this.workingDirectory = workingDirectory; }
+    public String getSessionFileName() { return sessionFile != null ? sessionFile.getFileName().toString() : null; }
 
     @Override
     public String getTitle() {
