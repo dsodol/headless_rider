@@ -1,0 +1,20 @@
+Use MCP to build this project.
+Internally it uses ant; for the project structure, check build.xml.
+
+DO NOT RUN APPS WITHOUT MY PERMISSION.
+
+
+## 2. Shortcuts
+
+- "r" shortcut means READ CLAUDE.md and follow instructions.
+
+## 3. Read First
+
+Read: `docs/claude_behaviour_v02.md`
+
+Read: `docs/ds_java_guide_v06.md`
+
+Read: `docs/claude_code_japp_usage_guide.md`
+
+
+

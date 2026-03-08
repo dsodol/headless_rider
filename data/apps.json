@@ -1,0 +1,6 @@
+{
+  "HeadlessRider": {
+    "mainClass": "com.sodol.headless_rider.apps.HeadlessRider",
+    "description": "Kleopatra"
+  }
+}

@@ -38,9 +38,9 @@ Your project's `src/` contains your custom code. The japp `src/` provides the fr
 your_project/
 ├── build.xml              # Ant build, references ../japp/src
 ├── src/                   # Your code
-│   └── main/java/com/sodol/your_project/
-│       ├── apps/          # Your applications
-│       └── subapps/       # Your subapps
+│   └── main/java/com/sodol/
+│       ├── your_project/apps/     # Your applications
+│       └── japp/subapps/myname/   # Your subapps (must be under com.sodol.japp.subapps)
 ├── data/
 │   └── apps.json          # App registry (optional)
 ├── out/                   # Compiled classes
@@ -283,14 +283,16 @@ For development, you can run directly via the `run` MCP tool without a launcher.
 
 ## 5. Creating a Subapp
 
-Subapps are plugins that provide functionality. They're discovered by naming convention: any class in `com.sodol.*.subapps.*` whose name ends in `Subapp`.
+Subapps are plugins that provide functionality. They're discovered by naming convention: any class in `com.sodol.japp.subapps.*` whose name ends in `Subapp`.
+
+**Important:** The discovery filter is hardcoded to `com.sodol.japp.subapps.` prefix. Even in external projects (e.g., kleopatra), subapps must be placed under `com.sodol.japp.subapps.<name>` in your project's `src/` tree. The Ant build compiles both source trees into `out/`, so this works even though the file lives in your project.
 
 ### UI-Oriented Subapp (File Viewer Example)
 
 This subapp opens files and manages one frame per file:
 
 ```java
-package com.sodol.your_project.subapps.myviewer;
+package com.sodol.japp.subapps.myviewer;
 
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.sodol.japp.core.*;
@@ -301,9 +303,8 @@ import java.nio.file.Path;
 import java.util.HashMap;
 import java.util.Map;
 
-public class MyViewerSubapp implements Subapp, DS_SingleRowCfg {
+public class MyViewerSubapp extends Subapp implements DS_SingleRowCfg {
 
-    private final App app;
     private final Map<Path, MyViewerFrame> openFrames = new HashMap<>();
 
     // Persisted settings
@@ -311,17 +312,11 @@ public class MyViewerSubapp implements Subapp, DS_SingleRowCfg {
     @DS_ORM protected int fontSize = 12;
 
     public MyViewerSubapp(App app) {
-        this.app = app;
-    }
-
-    @Override
-    public App getApp() {
-        return app;
+        super(app);
     }
 
     @Override
     public void initSubapp() {
-        // Load settings from JSON
         loadCfg();
 
         // Register to handle .myext files in FileBrowser
@@ -331,33 +326,23 @@ public class MyViewerSubapp implements Subapp, DS_SingleRowCfg {
 
     @Override
     public void stopSubapp() {
-        // Save settings
         saveCfg();
 
-        // Close all frames
         openFrames.values().forEach(ContentFrame::dispose);
         openFrames.clear();
     }
 
-    /**
-     * Open a file. If already open, activate existing frame.
-     */
     public void openFile(Path path) {
-        // Deduplication: don't open same file twice
         if (openFrames.containsKey(path)) {
             app.activate(openFrames.get(path));
             return;
         }
 
-        // Create new frame
         MyViewerFrame frame = new MyViewerFrame(this, path);
         openFrames.put(path, frame);
         app.route(frame, PanelName.CENTER_LEFT);
     }
 
-    /**
-     * Called when a frame is closed.
-     */
     @Override
     public void onFrameClosed(ContentFrame frame) {
         if (frame instanceof MyViewerFrame viewerFrame) {
@@ -367,6 +352,7 @@ public class MyViewerSubapp implements Subapp, DS_SingleRowCfg {
 
     /**
      * Restore pinned frames on startup.
+     * Override needed for multi-instance frames (singleton frames are handled by base class).
      */
     @Override
     public ContentFrame getOrCreateFrame(String className, ObjectNode suffix) {
@@ -374,25 +360,19 @@ public class MyViewerSubapp implements Subapp, DS_SingleRowCfg {
             return null;
         }
 
-        // Extract file path from persisted state
         Path path = DS_OrmHelper.extractPath(suffix, "filePath");
         if (path == null || !Files.exists(path)) {
-            return null;  // File deleted, can't restore
+            return null;
         }
 
-        // Open the file (creates or returns existing frame)
         openFile(path);
         MyViewerFrame frame = openFrames.get(path);
-
-        // Restore frame-specific state
         if (frame != null) {
             frame.loadPersistenceSuffix(suffix);
         }
-
         return frame;
     }
 
-    // Getters for frames to access settings
     public boolean isWordWrap() { return wordWrap; }
     public int getFontSize() { return fontSize; }
 }
@@ -403,9 +383,8 @@ public class MyViewerSubapp implements Subapp, DS_SingleRowCfg {
 This subapp runs a background service with a monitoring frame:
 
 ```java
-package com.sodol.your_project.subapps.myserver;
+package com.sodol.japp.subapps.myserver;
 
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.sodol.japp.core.*;
 import com.sodol.japp.core.cfg.*;
 import com.sodol.japp.ui.options.CfgEditUtils;
@@ -415,11 +394,9 @@ import org.eclipse.swt.layout.GridData;
 import org.eclipse.swt.layout.GridLayout;
 import org.eclipse.swt.widgets.*;
 
-public class MyServerSubapp implements Subapp, DS_SingleRowCfg {
+public class MyServerSubapp extends Subapp implements DS_SingleRowCfg {
 
-    private final App app;
     private MyServer server;
-    private MyServerMonitorFrame monitorFrame;
 
     // Persisted settings
     @DS_ORM protected int port = 8080;
@@ -427,14 +404,9 @@ public class MyServerSubapp implements Subapp, DS_SingleRowCfg {
     @DS_ORM protected String bindAddress = "127.0.0.1";
 
     public MyServerSubapp(App app) {
-        this.app = app;
+        super(app);
         // Singleton monitoring frame - created once
-        this.monitorFrame = new MyServerMonitorFrame(this);
-    }
-
-    @Override
-    public App getApp() {
-        return app;
+        new MyServerMonitorFrame(this);
     }
 
     @Override
@@ -453,36 +425,24 @@ public class MyServerSubapp implements Subapp, DS_SingleRowCfg {
     }
 
     public void startServer() {
-        if (server != null) return;  // Already running
+        if (server != null) return;
 
         server = new MyServer(bindAddress, port);
         server.start();
-        monitorFrame.updateStatus();
     }
 
     public void stopServer() {
-        if (server == null) return;  // Not running
+        if (server == null) return;
 
         server.stop();
         server = null;
-        monitorFrame.updateStatus();
     }
 
     public boolean isRunning() {
         return server != null;
     }
 
-    public MyServerMonitorFrame getMonitorFrame() {
-        return monitorFrame;
-    }
-
-    @Override
-    public ContentFrame getOrCreateFrame(String className, ObjectNode suffix) {
-        if (className.equals(MyServerMonitorFrame.class.getName())) {
-            return monitorFrame;  // Return singleton
-        }
-        return null;
-    }
+    // getOrCreateFrame() not needed — base class handles singleton frame lookup automatically
 
     /**
      * Custom Options UI with start/stop controls.
@@ -492,14 +452,12 @@ public class MyServerSubapp implements Subapp, DS_SingleRowCfg {
         Composite panel = new Composite(parent, SWT.NONE);
         panel.setLayout(new GridLayout(2, false));
 
-        // Status indicator
         Label statusLabel = new Label(panel, SWT.NONE);
         statusLabel.setText("Status:");
         Label statusValue = new Label(panel, SWT.NONE);
         statusValue.setText(isRunning() ? "Running on port " + port : "Stopped");
 
-        // Start/Stop button
-        new Label(panel, SWT.NONE);  // Spacer
+        new Label(panel, SWT.NONE);
         Button toggleButton = new Button(panel, SWT.PUSH);
         toggleButton.setText(isRunning() ? "Stop Server" : "Start Server");
         toggleButton.addListener(SWT.Selection, e -> {
@@ -512,7 +470,6 @@ public class MyServerSubapp implements Subapp, DS_SingleRowCfg {
             toggleButton.setText(isRunning() ? "Stop Server" : "Start Server");
         });
 
-        // Auto-generated fields for port, autoStart, bindAddress
         CfgUI autoCfgUI = CfgEditUtils.createCfgUI(panel, this);
 
         return new CfgUI(panel, autoCfgUI);
@@ -524,10 +481,10 @@ public class MyServerSubapp implements Subapp, DS_SingleRowCfg {
 
 | Method | When Called | What to Do |
 |--------|-------------|------------|
-| Constructor | During discovery | Store `App` reference, create singleton frames |
+| Constructor | During discovery | Call `super(app)`, create singleton frames (which call `createContent()`) |
 | `initSubapp()` | After all subapps discovered | `loadCfg()`, register handlers, start services |
 | `stopSubapp()` | On shutdown or disable | Stop services, `saveCfg()`, close frames |
-| `getOrCreateFrame()` | On startup for pinned frames | Parse suffix, create/find frame, return it |
+| `getOrCreateFrame()` | On startup for pinned frames | Base class handles singleton frames automatically. Override only for multi-instance frames. |
 | `onFrameClosed()` | When a frame closes | Remove from tracking map |
 
 ---
@@ -541,7 +498,7 @@ Frames are the content areas that appear as tabs in panels.
 A singleton frame exists once for the subapp's lifetime. When closed, it hides to staging (not disposed).
 
 ```java
-package com.sodol.your_project.subapps.myserver;
+package com.sodol.japp.subapps.myserver;
 
 import com.sodol.japp.core.*;
 import com.sodol.japp.core.cfg.*;
@@ -562,6 +519,7 @@ public class MyServerMonitorFrame extends SingletonFrame implements DS_Cfg {
     public MyServerMonitorFrame(MyServerSubapp subapp) {
         super(subapp);
         this.subapp = subapp;
+        createContent();  // Frame constructor must call createContent()
     }
 
     @Override
@@ -578,7 +536,6 @@ public class MyServerMonitorFrame extends SingletonFrame implements DS_Cfg {
     public void createContent() {
         setLayout(new GridLayout(1, false));
 
-        // Status row
         Composite statusRow = new Composite(this, SWT.NONE);
         statusRow.setLayout(new GridLayout(2, false));
         statusRow.setLayoutData(new GridData(SWT.FILL, SWT.TOP, true, false));
@@ -587,10 +544,11 @@ public class MyServerMonitorFrame extends SingletonFrame implements DS_Cfg {
         statusLabel = new Label(statusRow, SWT.NONE);
         updateStatus();
 
-        // Log area
         logText = new Text(this, SWT.MULTI | SWT.V_SCROLL | SWT.READ_ONLY | SWT.BORDER);
         logText.setLayoutData(new GridData(SWT.FILL, SWT.FILL, true, true));
     }
+
+    // handleCloseRequest() not needed — SingletonFrame base class already hides to staging
 
     public void updateStatus() {
         if (statusLabel != null && !statusLabel.isDisposed()) {
@@ -603,12 +561,6 @@ public class MyServerMonitorFrame extends SingletonFrame implements DS_Cfg {
             logText.append(message + "\n");
         }
     }
-
-    @Override
-    public void handleCloseRequest() {
-        // Singleton: hide to staging, don't dispose
-        getApp().hide(this);
-    }
 }
 ```
 
@@ -617,7 +569,7 @@ public class MyServerMonitorFrame extends SingletonFrame implements DS_Cfg {
 A multi-instance frame exists per file/document. When closed, it disposes.
 
 ```java
-package com.sodol.your_project.subapps.myviewer;
+package com.sodol.japp.subapps.myviewer;
 
 import com.sodol.japp.core.*;
 import com.sodol.japp.core.cfg.*;
@@ -642,6 +594,7 @@ public class MyViewerFrame extends ContentFrame implements DS_SingleRowCfg {
         super(subapp);
         this.subapp = subapp;
         this.filePath = filePath;
+        createContent();  // Frame constructor must call createContent()
     }
 
     public Path getFilePath() {
@@ -794,7 +747,7 @@ japp uses a JSON-based ORM. Annotate fields with `@DS_ORM`, call `loadCfg()`/`sa
 ### Basic Field Persistence
 
 ```java
-public class MySubapp implements Subapp, DS_SingleRowCfg {
+public class MySubapp extends Subapp implements DS_SingleRowCfg {
 
     @DS_ORM protected int port = 8080;           // Spinner in Options UI
     @DS_ORM protected boolean autoStart = false; // Checkbox
@@ -839,7 +792,7 @@ Stored in `data_runtime/{fully.qualified.ClassName}.json`:
 ### Nested Objects
 
 ```java
-public class MySubapp implements Subapp, DS_SingleRowCfg {
+public class MySubapp extends Subapp implements DS_SingleRowCfg {
 
     @DS_ORM protected ServerSettingsCfg serverSettings = new ServerSettingsCfg();
 
@@ -1079,10 +1032,10 @@ git(command="git push")
 
 ### Create New Subapp
 
-1. Create package: `src/main/java/com/sodol/{project}/subapps/{subappname}/`
-2. Create subapp class: `{SubappName}Subapp.java` implementing `Subapp, DS_SingleRowCfg`
-3. Create frame class(es) as needed
-4. Compile and run - subapp is discovered automatically
+1. Create package: `src/main/java/com/sodol/japp/subapps/{subappname}/` (must be under `com.sodol.japp.subapps`)
+2. Create subapp class: `{SubappName}Subapp.java` extending `Subapp`, implementing `DS_SingleRowCfg`
+3. Create frame class(es) — constructor must call `createContent()`
+4. Compile and run — subapp is discovered automatically
 
 ### Create New App
 
@@ -1099,7 +1052,7 @@ git(command="git push")
 |-------|---------|
 | `com.sodol.japp.core.BaseApp` | Main application class to extend |
 | `com.sodol.japp.core.App` | Interface exposing BaseApp services |
-| `com.sodol.japp.core.Subapp` | Interface all subapps implement |
+| `com.sodol.japp.core.Subapp` | Abstract base class for all subapps (not an interface) |
 | `com.sodol.japp.core.ContentFrame` | Base class for all frames |
 | `com.sodol.japp.core.SingletonFrame` | Base class for singleton frames |
 | `com.sodol.japp.core.FrameState` | Frame lifecycle enum (5 states) |
