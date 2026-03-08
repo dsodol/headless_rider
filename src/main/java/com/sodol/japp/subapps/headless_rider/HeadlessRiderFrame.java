@@ -4,6 +4,7 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sodol.japp.core.ContentFrame;
+import com.sodol.japp.core.Globals;
 import com.sodol.japp.core.PanelName;
 import com.sodol.japp.core.Subapp;
 import com.sodol.japp.core.cfg.DS_ORM;
@@ -19,13 +20,16 @@ import org.eclipse.swt.layout.GridLayout;
 import org.eclipse.swt.widgets.Button;
 import org.eclipse.swt.widgets.Composite;
 import org.eclipse.swt.widgets.Label;
-import org.eclipse.swt.widgets.ToolBar;
-import org.eclipse.swt.widgets.ToolItem;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.io.IOException;
 import java.lang.invoke.MethodHandles;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.LocalDateTime;
+import java.util.List;
 
 public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg {
     private static final Logger log = LoggerFactory.getLogger(MethodHandles.lookup().lookupClass());
@@ -129,11 +133,14 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
     @DS_ORM protected int displayNumber;
     @DS_ORM protected String chatName;
     @DS_ORM protected String workingDirectory;
-    @DS_ORM protected String sessionId;
     @DS_ORM protected int sashWeightTop = 75;
     @DS_ORM protected int sashWeightBottom = 25;
 
+    private static final String CHATS_DIR = "data_runtime/headless_rider_chats";
+
     private ClaudeCodeSession session;
+    private Path sessionFile;
+    private List<String> storedLines;
     private DS_WebView2 messagesWebView;
     private DS_WebView2 rawWebView;
     private ChatInputArea inputArea;
@@ -176,20 +183,36 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
         layout.verticalSpacing = 0;
         setLayout(layout);
 
-        // Session
+        // Session file
         Path wd = workingDirectory != null ? Path.of(workingDirectory) : getApp().getWorkingDirectory();
-        session = new ClaudeCodeSession(wd);
-        if (sessionId != null) {
-            session.setSessionId(sessionId);
+        Path chatsDir = getApp().getWorkingDirectory().resolve(CHATS_DIR);
+        sessionFile = resolveSessionFile(chatsDir, frameUuid);
+        boolean resume = false;
+
+        if (sessionFile != null && Files.exists(sessionFile)) {
+            // Existing session — check if messages were sent
+            try {
+                storedLines = Files.readAllLines(sessionFile, StandardCharsets.UTF_8);
+                resume = storedLines.size() > 1; // more than just the header
+            } catch (IOException e) {
+                log.error("Failed to read session file: {}", sessionFile, e);
+                storedLines = null;
+            }
+        } else {
+            // New session — create the file with header
+            sessionFile = createSessionFile(chatsDir, frameUuid);
         }
 
+        session = new ClaudeCodeSession(wd, frameUuid, resume, sessionFile);
+
         // Toolbar
-        ToolBar toolbar = new ToolBar(this, SWT.BORDER);
+        Composite toolbar = new Composite(this, SWT.BORDER);
+        toolbar.setLayout(new GridLayout(1, false));
         toolbar.setLayoutData(new GridData(SWT.FILL, SWT.TOP, true, false));
 
-        ToolItem newSessionItem = new ToolItem(toolbar, SWT.PUSH);
-        newSessionItem.setText("New Session");
-        newSessionItem.addListener(SWT.Selection, e -> resetSession());
+        Label wdLabel = new Label(toolbar, SWT.NONE);
+        wdLabel.setText(wd.toString());
+        wdLabel.setLayoutData(new GridData(SWT.FILL, SWT.CENTER, true, false));
 
         // Main sash: tabs on top, input on bottom
         sashForm = new DS_SashForm(this, SWT.VERTICAL);
@@ -209,6 +232,7 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
                 getDisplay().asyncExec(() -> {
                     messagesWebView.navigateToString(EMPTY_MESSAGES_HTML);
                     messagesReady = true;
+                    replayStoredMessages();
                 });
             }
         });
@@ -223,6 +247,7 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
                 getDisplay().asyncExec(() -> {
                     rawWebView.navigateToString(EMPTY_RAW_HTML);
                     rawReady = true;
+                    replayStoredRawLines();
                 });
             }
         });
@@ -295,10 +320,6 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
 
             @Override
             public void onSessionId(String sid) {
-                getDisplay().asyncExec(() -> {
-                    sessionId = sid;
-                    log.info("Session ID: {}", sid);
-                });
             }
 
             @Override
@@ -369,25 +390,129 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
     }
 
     // =========================================================================
-    // Session management
+    // Session file
     // =========================================================================
 
-    private void resetSession() {
-        session.reset();
-        sessionId = null;
-        messagesReady = false;
-        rawReady = false;
-
-        messagesWebView.navigateToString(EMPTY_MESSAGES_HTML, () -> {
-            getDisplay().asyncExec(() -> messagesReady = true);
-        });
-        rawWebView.navigateToString(EMPTY_RAW_HTML, () -> {
-            getDisplay().asyncExec(() -> rawReady = true);
-        });
-
-        setStatus("Ready");
-        log.info("Session reset for '{}'", getTitle());
+    private Path resolveSessionFile(Path chatsDir, String uuid) {
+        if (uuid == null || !Files.isDirectory(chatsDir)) return null;
+        try (var stream = Files.list(chatsDir)) {
+            return stream
+                    .filter(p -> p.getFileName().toString().endsWith("_" + uuid + ".json"))
+                    .findFirst()
+                    .orElse(null);
+        } catch (IOException e) {
+            log.error("Failed to scan chats dir: {}", chatsDir, e);
+            return null;
+        }
     }
+
+    private Path createSessionFile(Path chatsDir, String uuid) {
+        try {
+            Files.createDirectories(chatsDir);
+            String timestamp = LocalDateTime.now().format(Globals.FILENAME_TIMESTAMP_FORMAT);
+            Path file = chatsDir.resolve(timestamp + "_" + uuid + ".json");
+            String header = mapper.writeValueAsString(mapper.createObjectNode()
+                    .put("sessionId", uuid)
+                    .put("chatName", chatName)
+                    .put("workingDirectory", workingDirectory)
+                    .put("createdAt", LocalDateTime.now().format(Globals.TIMESTAMP_FORMAT)));
+            Files.writeString(file, header + "\n", StandardCharsets.UTF_8);
+            log.info("Created session file: {}", file);
+            return file;
+        } catch (Exception e) {
+            log.error("Failed to create session file", e);
+            return null;
+        }
+    }
+
+    // =========================================================================
+    // Replay stored messages
+    // =========================================================================
+
+    private void replayStoredMessages() {
+        if (storedLines == null || storedLines.size() <= 1) return;
+
+        for (int i = 1; i < storedLines.size(); i++) {
+            String line = storedLines.get(i);
+            if (line.isBlank()) continue;
+
+            try {
+                JsonNode node = mapper.readTree(line);
+
+                // User prompt
+                if (node.has("role") && "user".equals(node.path("role").asText())) {
+                    appendUserMessage(node.path("text").asText(""));
+                    continue;
+                }
+
+                String type = node.path("type").asText("");
+                switch (type) {
+                    case "assistant" -> {
+                        // Extract text from message.content array
+                        JsonNode content = node.path("message").path("content");
+                        StringBuilder sb = new StringBuilder();
+                        if (content.isArray()) {
+                            for (JsonNode block : content) {
+                                if ("text".equals(block.path("type").asText())) {
+                                    if (!sb.isEmpty()) sb.append("\n");
+                                    sb.append(block.path("text").asText(""));
+                                }
+                            }
+                        }
+                        if (!sb.isEmpty()) {
+                            appendUserMessage("Claude:", "role-assistant", sb.toString());
+                        }
+                    }
+                    case "result" -> {
+                        double cost = node.path("total_cost_usd").asDouble(0);
+                        int turns = node.path("num_turns").asInt(0);
+                        String summary = String.format("$%.4f | %d turn%s", cost, turns, turns == 1 ? "" : "s");
+                        appendCostSummary(summary);
+                    }
+                    // system, stream_event — skip
+                }
+            } catch (Exception e) {
+                log.warn("Failed to parse stored line for replay: {}", line, e);
+            }
+        }
+
+        messagesWebView.executeScript("window.scrollTo(0, document.body.scrollHeight)", null);
+        freeStoredLinesIfDone();
+    }
+
+    private void replayStoredRawLines() {
+        if (storedLines == null || storedLines.size() <= 1) return;
+
+        for (int i = 1; i < storedLines.size(); i++) {
+            String line = storedLines.get(i);
+            if (line.isBlank()) continue;
+
+            try {
+                JsonNode node = mapper.readTree(line);
+                boolean isInput = node.has("role") && "user".equals(node.path("role").asText());
+                appendRawLine(line, isInput);
+            } catch (Exception e) {
+                appendRawLine(line, false);
+            }
+        }
+
+        freeStoredLinesIfDone();
+    }
+
+    private void freeStoredLinesIfDone() {
+        if (messagesReady && rawReady) {
+            storedLines = null;
+        }
+    }
+
+    private void appendUserMessage(String role, String roleClass, String text) {
+        if (!messagesReady || messagesWebView.isDisposed()) return;
+        messagesWebView.executeScript("addMsg(" + toJs(role) + "," + toJs(roleClass) + "," + toJs(text) + ")", null);
+    }
+
+    // =========================================================================
+    // Session management
+    // =========================================================================
 
     private void startThinking() {
         thinkingStartMs = System.currentTimeMillis();

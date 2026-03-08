@@ -17,7 +17,7 @@
     </target>
 
     <target name="compile" depends="init">
-        <javac destdir="${out.dir}" includeantruntime="false">
+        <javac destdir="${out.dir}" includeantruntime="false" debug="true" debuglevel="lines,vars,source">
             <src path="${src.dir}"/>
             <src path="${src.local.dir}"/>
             <classpath refid="classpath"/>

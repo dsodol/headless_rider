@@ -6,11 +6,14 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.BufferedReader;
+import java.io.BufferedWriter;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.lang.invoke.MethodHandles;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -18,12 +21,18 @@ import java.util.List;
  * Wraps a Claude Code CLI session.
  *
  * Each call to {@link #send} spawns a short-lived {@code claude --print} process.
- * The session ID from the first invocation is stored and passed via {@code --resume}
- * for subsequent messages, maintaining conversation continuity.
+ * The session ID is provided at construction and passed via {@code --session-id}
+ * on the first invocation, then {@code --resume} for subsequent messages.
  *
  * The process streams NDJSON to stdout. A reader thread parses each line and
  * dispatches to callbacks. All callbacks fire on the reader thread — the caller
  * is responsible for thread-safety (e.g. {@code Display.asyncExec}).
+ *
+ * All NDJSON lines are appended to a session file for persistence and replay.
+ *
+ * See
+ * https://code.claude.com/docs/en/headless
+ * https://code.claude.com/docs/en/cli-reference
  */
 public class ClaudeCodeSession {
     private static final Logger log = LoggerFactory.getLogger(MethodHandles.lookup().lookupClass());
@@ -31,8 +40,8 @@ public class ClaudeCodeSession {
     private static final ObjectMapper mapper = new ObjectMapper();
 
     private final Path workingDirectory;
-
-    private String sessionId;
+    private final String sessionId;
+    private final Path sessionFile;
     private final List<JsonNode> messageHistory = new ArrayList<>();
     private final List<String> rawLines = new ArrayList<>();
 
@@ -40,6 +49,7 @@ public class ClaudeCodeSession {
     private Process currentProcess;
     private Thread readerThread;
     private volatile boolean busy;
+    private boolean firstSend;
 
     /**
      * Callbacks for a single execution. All fire on the reader thread.
@@ -70,8 +80,17 @@ public class ClaudeCodeSession {
         void onError(String error);
     }
 
-    public ClaudeCodeSession(Path workingDirectory) {
+    /**
+     * @param workingDirectory Claude Code working directory
+     * @param sessionId        UUID for this session (used as --session-id / --resume)
+     * @param resume           true if session was previously used (use --resume from start)
+     * @param sessionFile      NDJSON file to append conversation lines to
+     */
+    public ClaudeCodeSession(Path workingDirectory, String sessionId, boolean resume, Path sessionFile) {
         this.workingDirectory = workingDirectory;
+        this.sessionId = sessionId;
+        this.firstSend = !resume;
+        this.sessionFile = sessionFile;
     }
 
     public Path getWorkingDirectory() {
@@ -80,10 +99,6 @@ public class ClaudeCodeSession {
 
     public String getSessionId() {
         return sessionId;
-    }
-
-    public void setSessionId(String sessionId) {
-        this.sessionId = sessionId;
     }
 
     public List<JsonNode> getMessageHistory() {
@@ -115,6 +130,9 @@ public class ClaudeCodeSession {
 
         busy = true;
 
+        // Append user prompt to session file
+        appendToSessionFile("{\"role\":\"user\",\"text\":" + escapeJson(prompt) + "}");
+
         List<String> command = buildCommand(prompt, model, toolsEnabled, mcpConfigPath);
         log.info("Executing: {}", String.join(" ", command));
 
@@ -122,10 +140,13 @@ public class ClaudeCodeSession {
             ProcessBuilder pb = new ProcessBuilder(command);
             pb.directory(workingDirectory.toFile());
             pb.redirectErrorStream(true);
-            //pb.redirectInput(ProcessBuilder.Redirect.from(new java.io.File("NUL")));
             currentProcess = pb.start();
+
+            // closing stdin is CRUCIAL. Otherwise, Claude Code waits for input
             OutputStream stdin = currentProcess.getOutputStream();
             stdin.close();
+
+            firstSend = false;
 
             readerThread = new Thread(() -> readProcessOutput(currentProcess, callbacks), "cc-reader-" + hashCode());
             readerThread.setDaemon(true);
@@ -150,17 +171,6 @@ public class ClaudeCodeSession {
         }
     }
 
-    /**
-     * Reset the session. Clears session ID and history. Next send starts a new conversation.
-     */
-    public void reset() {
-        cancel();
-        sessionId = null;
-        messageHistory.clear();
-        rawLines.clear();
-        log.info("Session reset");
-    }
-
     private List<String> buildCommand(String prompt, String model, boolean toolsEnabled, String mcpConfigPath) {
         List<String> cmd = new ArrayList<>();
         cmd.add("claude");
@@ -176,7 +186,10 @@ public class ClaudeCodeSession {
             cmd.add(model);
         }
 
-        if (sessionId != null) {
+        if (firstSend) {
+            cmd.add("--session-id");
+            cmd.add(sessionId);
+        } else {
             cmd.add("--resume");
             cmd.add(sessionId);
         }
@@ -210,6 +223,7 @@ public class ClaudeCodeSession {
                 if (line.isBlank()) continue;
 
                 rawLines.add(line);
+                appendToSessionFile(line);
                 callbacks.onRawLine(line);
 
                 try {
@@ -245,9 +259,8 @@ public class ClaudeCodeSession {
             case "system" -> {
                 String sid = node.path("session_id").asText(null);
                 if (sid != null) {
-                    this.sessionId = sid;
                     callbacks.onSessionId(sid);
-                    log.info("Session ID: {}", sid);
+                    log.info("Session ID confirmed: {}", sid);
                 }
             }
 
@@ -278,6 +291,24 @@ public class ClaudeCodeSession {
                 messageHistory.add(node);
                 callbacks.onResult(node);
             }
+        }
+    }
+
+    private void appendToSessionFile(String line) {
+        try {
+            Files.writeString(sessionFile, line + "\n", StandardCharsets.UTF_8,
+                    StandardOpenOption.CREATE, StandardOpenOption.APPEND);
+        } catch (Exception e) {
+            log.error("Failed to append to session file: {}", sessionFile, e);
+        }
+    }
+
+    private static String escapeJson(String s) {
+        try {
+            return mapper.writeValueAsString(s);
+        } catch (Exception e) {
+            log.error("Failed to escape JSON string", e);
+            return "\"\"";
         }
     }
 }
