@@ -64,11 +64,23 @@ public class ClaudeCodeSession {
         /** Complete assistant message (text + tool_use blocks). */
         void onAssistantMessage(JsonNode message);
 
-        /** Tool result message. */
+        /** Tool use block from assistant message. */
+        void onToolUse(String toolName, JsonNode input, String toolUseId);
+
+        /** Tool result message (top-level only, not agent-internal). */
         void onToolResult(JsonNode message);
 
         /** Session ID extracted from system init message. */
         void onSessionId(String sessionId);
+
+        /** Agent task started. */
+        void onTaskStarted(String taskId, String description, String toolUseId);
+
+        /** Agent task progress. */
+        void onTaskProgress(String taskId, String description, String lastToolName);
+
+        /** Agent task completed. */
+        void onTaskCompleted(String taskId, String summary);
 
         /** Result message — execution complete. Contains cost, usage, etc. */
         void onResult(JsonNode result);
@@ -135,6 +147,16 @@ public class ClaudeCodeSession {
 
         List<String> command = buildCommand(prompt, model, toolsEnabled, mcpConfigPath);
         log.info("Executing: {}", String.join(" ", command));
+
+        // Emit the command as a synthetic raw line (for Raw tab and session file)
+        try {
+            String cmdJson = "{\"type\":\"command\",\"command\":" + mapper.writeValueAsString(command) + "}";
+            rawLines.add(cmdJson);
+            appendToSessionFile(cmdJson);
+            callbacks.onRawLine(cmdJson);
+        } catch (Exception e) {
+            log.error("Failed to serialize command", e);
+        }
 
         try {
             ProcessBuilder pb = new ProcessBuilder(command);
@@ -257,10 +279,26 @@ public class ClaudeCodeSession {
 
         switch (type) {
             case "system" -> {
-                String sid = node.path("session_id").asText(null);
-                if (sid != null) {
-                    callbacks.onSessionId(sid);
-                    log.info("Session ID confirmed: {}", sid);
+                String subtype = node.path("subtype").asText("");
+                switch (subtype) {
+                    case "init" -> {
+                        String sid = node.path("session_id").asText(null);
+                        if (sid != null) {
+                            callbacks.onSessionId(sid);
+                            log.info("Session ID confirmed: {}", sid);
+                        }
+                    }
+                    case "task_started" -> callbacks.onTaskStarted(
+                            node.path("task_id").asText(""),
+                            node.path("description").asText(""),
+                            node.path("tool_use_id").asText(""));
+                    case "task_progress" -> callbacks.onTaskProgress(
+                            node.path("task_id").asText(""),
+                            node.path("description").asText(""),
+                            node.path("last_tool_name").asText(""));
+                    case "task_notification" -> callbacks.onTaskCompleted(
+                            node.path("task_id").asText(""),
+                            node.path("summary").asText(""));
                 }
             }
 
@@ -279,12 +317,30 @@ public class ClaudeCodeSession {
 
             case "assistant" -> {
                 messageHistory.add(node);
+
+                // Extract tool_use blocks from content array
+                JsonNode content = node.path("message").path("content");
+                if (content.isArray()) {
+                    for (JsonNode block : content) {
+                        if ("tool_use".equals(block.path("type").asText())) {
+                            callbacks.onToolUse(
+                                    block.path("name").asText(""),
+                                    block.path("input"),
+                                    block.path("id").asText(""));
+                        }
+                    }
+                }
+
                 callbacks.onAssistantMessage(node);
             }
 
             case "user" -> {
                 messageHistory.add(node);
-                callbacks.onToolResult(node);
+                // Only dispatch top-level tool results (not agent-internal)
+                String parentToolUseId = node.path("parent_tool_use_id").asText(null);
+                if (parentToolUseId == null || node.path("parent_tool_use_id").isNull()) {
+                    callbacks.onToolResult(node);
+                }
             }
 
             case "result" -> {

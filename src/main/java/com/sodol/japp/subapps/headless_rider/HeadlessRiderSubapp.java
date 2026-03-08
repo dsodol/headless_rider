@@ -1,7 +1,13 @@
 package com.sodol.japp.subapps.headless_rider;
 
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.sodol.dscw.mcp.generic.McpBackendSettingsCfg;
+import com.sodol.dscw.mcp.generic.McpContext;
+import com.sodol.dscw.mcp.generic.McpServerBackend;
+import com.sodol.infra.SandboxRegistryRealPaths;
 import com.sodol.japp.core.*;
+import com.sodol.japp.core.cfg.DS_ORM;
+import com.sodol.japp.core.cfg.DS_SingleRowCfg;
 import com.sodol.japp.ui.ToolbarButton;
 import org.eclipse.swt.SWT;
 import org.eclipse.swt.widgets.MenuItem;
@@ -13,10 +19,11 @@ import java.lang.invoke.MethodHandles;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
-public class HeadlessRiderSubapp extends Subapp {
+public class HeadlessRiderSubapp extends Subapp implements DS_SingleRowCfg {
     private static final Logger log = LoggerFactory.getLogger(MethodHandles.lookup().lookupClass());
 
     private final Map<String, HeadlessRiderFrame> openFrames = new HashMap<>();
@@ -24,10 +31,13 @@ public class HeadlessRiderSubapp extends Subapp {
 
     private static final String CHATS_DIR = "data_runtime/headless_rider_chats";
 
+    @DS_ORM protected int mcpPort = 8200;
+
     private ToolbarButton toolbarButton;
     private MenuItem menuItem;
     private SessionIndex sessionIndex;
     private SessionListFrame sessionListFrame;
+    private McpServerBackend mcpServer;
 
     public HeadlessRiderSubapp(App app) {
         super(app);
@@ -36,14 +46,77 @@ public class HeadlessRiderSubapp extends Subapp {
 
     @Override
     public void initSubapp() {
+        loadCfg();
+
         Path chatsDir = app.getWorkingDirectory().resolve(CHATS_DIR);
         sessionIndex = new SessionIndex(chatsDir);
         sessionIndex.load();
         sessionListFrame.refresh();
 
+        startMcpServer();
+
         createToolbarButton();
         createMenuItem();
         log.debug("HeadlessRiderSubapp initialized");
+    }
+
+    private void startMcpServer() {
+        McpBackendSettingsCfg settings = new McpBackendSettingsCfg() {
+            @Override
+            public int getMcpPort() { return mcpPort; }
+            @Override
+            public boolean isStandaloneMode() { return true; }
+            @Override
+            public boolean isAuthEnabled() { return false; }
+        };
+
+        mcpServer = new McpServerBackend(settings, "HeadlessRiderMcp", "1.0.0",
+                "MCP server for HeadlessRider chat sessions");
+        try {
+            mcpServer.start();
+            log.info("MCP server started on port {}", mcpPort);
+        } catch (Exception e) {
+            log.error("Failed to start MCP server on port {}", mcpPort, e);
+        }
+    }
+
+    /**
+     * Create an MCP context for a session with its own sandbox roots.
+     */
+    public void createSessionContext(String sessionId, String workingDir, List<String> additionalDirs) {
+        if (mcpServer == null) return;
+
+        List<String> allRoots = new ArrayList<>();
+        allRoots.add(workingDir);
+        if (additionalDirs != null) {
+            for (String dir : additionalDirs) {
+                if (!allRoots.contains(dir)) {
+                    allRoots.add(dir);
+                }
+            }
+        }
+
+        SandboxRegistryRealPaths registry = new SandboxRegistryRealPaths(
+                workingDir, allRoots.toArray(new String[0]));
+
+        McpContext ctx = mcpServer.getOrCreateContext(sessionId);
+        HeadlessRiderTools.registerTools(ctx, registry);
+
+        log.info("Created MCP context for session {} with {} roots", sessionId, allRoots.size());
+    }
+
+    /**
+     * Remove the MCP context for a closed session.
+     */
+    public void removeSessionContext(String sessionId) {
+        // McpServerStandalone doesn't expose context removal directly,
+        // but the context will be garbage-collected when the server stops.
+        // For now, just log.
+        log.info("Session {} closed, MCP context will be cleaned up on shutdown", sessionId);
+    }
+
+    public int getMcpPort() {
+        return mcpPort;
     }
 
     public SessionIndex getSessionIndex() {
@@ -66,7 +139,11 @@ public class HeadlessRiderSubapp extends Subapp {
     }
 
     public HeadlessRiderFrame createNew() {
-        NewChatDialog dialog = new NewChatDialog(app.getShell(), app.getWorkingDirectory());
+        return createNew(app.getWorkingDirectory());
+    }
+
+    public HeadlessRiderFrame createNew(Path defaultDirectory) {
+        NewChatDialog dialog = new NewChatDialog(app.getShell(), defaultDirectory);
         if (!dialog.open()) {
             return null;
         }
@@ -130,7 +207,7 @@ public class HeadlessRiderSubapp extends Subapp {
     @Override
     public ContentFrame getOrCreateFrame(String frameClassName, ObjectNode suffix) {
         if (!frameClassName.equals(HeadlessRiderFrame.class.getName())) {
-            return null;
+            return super.getOrCreateFrame(frameClassName, suffix);
         }
 
         String uuid = suffix.has("frameUuid") ? suffix.get("frameUuid").asText() : null;
@@ -184,6 +261,12 @@ public class HeadlessRiderSubapp extends Subapp {
         }
         openFrames.clear();
 
+        if (mcpServer != null) {
+            mcpServer.stop();
+            mcpServer = null;
+            log.info("MCP server stopped");
+        }
+
         if (toolbarButton != null && !toolbarButton.isDisposed()) {
             toolbarButton.dispose();
             toolbarButton = null;
@@ -195,6 +278,7 @@ public class HeadlessRiderSubapp extends Subapp {
             menuItem = null;
         }
 
+        saveCfg();
         log.info("HeadlessRiderSubapp stopped");
     }
 }

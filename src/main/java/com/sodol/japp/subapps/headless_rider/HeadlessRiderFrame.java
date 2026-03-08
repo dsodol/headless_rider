@@ -29,7 +29,12 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.LocalDateTime;
+import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
+
+import org.eclipse.swt.widgets.DirectoryDialog;
 
 public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg {
     private static final Logger log = LoggerFactory.getLogger(MethodHandles.lookup().lookupClass());
@@ -44,9 +49,17 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
                 .role-user { font-weight: bold; color: #333; }
                 .role-assistant { font-weight: bold; color: #6b46c1; }
                 .role-error { font-weight: bold; color: #dc2626; }
+                .role-tool { font-weight: bold; color: #1a73e8; }
                 .cost { color: #888; font-size: 12px; margin-top: 8px; border-top: 1px solid #eee; padding-top: 8px; }
                 .content { white-space: pre-wrap; margin-top: 4px; }
                 #stream { white-space: pre-wrap; }
+                .tool-block { margin: 8px 0; border: 1px solid #e0e0e0; border-radius: 4px; background: #fafafa; }
+                .tool-header { padding: 6px 10px; cursor: pointer; font-family: monospace; font-size: 13px; color: #1a73e8; font-weight: bold; }
+                .tool-header:hover { background: #f0f0f0; }
+                .tool-body { padding: 8px 10px; border-top: 1px solid #e0e0e0; margin: 0; white-space: pre-wrap; font-size: 12px; max-height: 400px; overflow-y: auto; }
+                .tool-result { margin-top: 8px; padding-top: 8px; border-top: 1px dashed #ccc; }
+                .tool-error { color: #dc2626; }
+                .task-status { color: #888; font-size: 12px; font-style: italic; padding: 4px 0; }
             </style></head>
             <body><div id="chat"></div>
             <script>
@@ -93,6 +106,52 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
                 d.className = 'cost';
                 d.textContent = text;
                 document.getElementById('chat').appendChild(d);
+            }
+            function addToolUse(toolName, inputJson, toolUseId) {
+                var d = document.createElement('div');
+                d.className = 'tool-block';
+                d.id = 'tool-' + toolUseId;
+                var header = document.createElement('div');
+                header.className = 'tool-header';
+                header.textContent = '\\u25b6 ' + toolName;
+                header.onclick = function() {
+                    var body = this.nextElementSibling;
+                    if (body.style.display === 'none') {
+                        body.style.display = 'block';
+                        this.textContent = '\\u25bc ' + toolName;
+                    } else {
+                        body.style.display = 'none';
+                        this.textContent = '\\u25b6 ' + toolName;
+                    }
+                };
+                d.appendChild(header);
+                var body = document.createElement('pre');
+                body.className = 'tool-body';
+                body.style.display = 'none';
+                try { body.textContent = 'Input: ' + JSON.stringify(JSON.parse(inputJson), null, 2); }
+                catch(e) { body.textContent = 'Input: ' + inputJson; }
+                d.appendChild(body);
+                document.getElementById('chat').appendChild(d);
+                window.scrollTo(0, document.body.scrollHeight);
+            }
+            function addToolResult(toolUseId, resultText, isError) {
+                var block = document.getElementById('tool-' + toolUseId);
+                if (block) {
+                    var body = block.querySelector('.tool-body');
+                    var sep = document.createElement('div');
+                    sep.className = 'tool-result' + (isError ? ' tool-error' : '');
+                    sep.textContent = resultText;
+                    body.appendChild(sep);
+                } else {
+                    addMsg('Tool Result:', 'role-tool', resultText);
+                }
+            }
+            function addTaskStatus(text) {
+                var d = document.createElement('div');
+                d.className = 'task-status';
+                d.textContent = text;
+                document.getElementById('chat').appendChild(d);
+                window.scrollTo(0, document.body.scrollHeight);
             }
             </script>
             </body>
@@ -149,8 +208,16 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
     private Button stopButton;
     private boolean messagesReady;
     private boolean rawReady;
+    private List<Runnable> pendingMessages = new ArrayList<>();
+    private final Set<String> renderedToolUseIds = new HashSet<>();
     private long thinkingStartMs;
     private boolean thinkingTimerActive;
+
+    // MCP config
+    private SessionMcpConfig mcpConfig;
+    private Path mcpConfigFile;
+    private Path mcpCliConfigFile; // temp file for --mcp-config
+    private org.eclipse.swt.widgets.List dirList;
 
     public HeadlessRiderFrame(Subapp owner) {
         super(owner);
@@ -206,6 +273,24 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
 
         session = new ClaudeCodeSession(wd, frameUuid, resume, sessionFile);
 
+        // MCP config — same name as session file but with _mcp suffix
+        mcpConfigFile = mcpConfigPathFromSession(sessionFile);
+        mcpConfig = SessionMcpConfig.load(mcpConfigFile);
+
+        // Ensure working directory is always in the dirs list
+        String wdStr = wd.toString();
+        if (!mcpConfig.getDirs().contains(wdStr)) {
+            mcpConfig.getDirs().add(0, wdStr);
+            mcpConfig.save(mcpConfigFile);
+        }
+
+        // Create MCP context for this session
+        HeadlessRiderSubapp hrSubapp = (HeadlessRiderSubapp) getOwnerSubapp();
+        hrSubapp.createSessionContext(frameUuid, wdStr, mcpConfig.getDirs());
+
+        // Write CLI MCP config file
+        mcpCliConfigFile = writeMcpCliConfig(sessionFile, hrSubapp.getMcpPort(), frameUuid);
+
         // Toolbar
         Composite toolbar = new Composite(this, SWT.BORDER);
         toolbar.setLayout(new GridLayout(1, false));
@@ -234,6 +319,11 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
                     messagesWebView.navigateToString(EMPTY_MESSAGES_HTML);
                     messagesReady = true;
                     replayStoredMessages();
+                    // Flush messages that arrived before the webview was ready
+                    if (pendingMessages != null) {
+                        for (Runnable r : pendingMessages) r.run();
+                        pendingMessages = null;
+                    }
                 });
             }
         });
@@ -253,7 +343,62 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
             }
         });
 
+        // Properties tab
+        CTabItem propsTab = new CTabItem(tabFolder, SWT.NONE);
+        propsTab.setText("Properties");
+        Composite propsComposite = new Composite(tabFolder, SWT.NONE);
+        propsTab.setControl(propsComposite);
+        GridLayout propsLayout = new GridLayout(2, false);
+        propsLayout.marginWidth = 8;
+        propsLayout.marginHeight = 8;
+        propsComposite.setLayout(propsLayout);
+
+        Label dirsLabel = new Label(propsComposite, SWT.NONE);
+        dirsLabel.setText("MCP Directories:");
+        GridData dirsLabelData = new GridData(SWT.LEFT, SWT.TOP, false, false);
+        dirsLabelData.horizontalSpan = 2;
+        dirsLabel.setLayoutData(dirsLabelData);
+
+        dirList = new org.eclipse.swt.widgets.List(propsComposite, SWT.BORDER | SWT.V_SCROLL | SWT.MULTI);
+        dirList.setLayoutData(new GridData(SWT.FILL, SWT.FILL, true, true));
+
+        Composite dirButtons = new Composite(propsComposite, SWT.NONE);
+        dirButtons.setLayout(new GridLayout(1, true));
+        dirButtons.setLayoutData(new GridData(SWT.LEFT, SWT.TOP, false, false));
+
+        Button addDirButton = new Button(dirButtons, SWT.PUSH);
+        addDirButton.setText("Add...");
+        addDirButton.setLayoutData(new GridData(SWT.FILL, SWT.TOP, true, false));
+        addDirButton.addListener(SWT.Selection, e -> {
+            DirectoryDialog dd = new DirectoryDialog(getShell());
+            dd.setMessage("Select directory for MCP access");
+            String selected = dd.open();
+            if (selected != null) {
+                addMcpDir(selected);
+            }
+        });
+
+        Button removeDirButton = new Button(dirButtons, SWT.PUSH);
+        removeDirButton.setText("Remove");
+        removeDirButton.setLayoutData(new GridData(SWT.FILL, SWT.TOP, true, false));
+        removeDirButton.addListener(SWT.Selection, e -> {
+            int[] selection = dirList.getSelectionIndices();
+            if (selection.length > 0) {
+                // Don't allow removing the working directory (index 0)
+                for (int i = selection.length - 1; i >= 0; i--) {
+                    if (selection[i] > 0) {
+                        dirList.remove(selection[i]);
+                    }
+                }
+                saveMcpDirs();
+                recreateSessionContext();
+            }
+        });
+
         tabFolder.setSelection(0);
+
+        // Populate dir list from loaded config
+        populateDirList();
 
         // Input area
         inputArea = new ChatInputArea(sashForm, SWT.NONE, getApp());
@@ -299,7 +444,10 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
         appendRawLine("{\"type\":\"input\",\"prompt\":" + toJs(text) + "}", true);
         startAssistantStream();
 
-        session.send(text, "sonnet", false, null, new ClaudeCodeSession.Callbacks() {
+        renderedToolUseIds.clear();
+
+        String mcpPath = mcpCliConfigFile != null ? mcpCliConfigFile.toString() : null;
+        session.send(text, "sonnet", mcpPath != null, mcpPath, new ClaudeCodeSession.Callbacks() {
             @Override
             public void onRawLine(String line) {
                 getDisplay().asyncExec(() -> appendRawLine(line, false));
@@ -316,11 +464,36 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
             }
 
             @Override
+            public void onToolUse(String toolName, JsonNode input, String toolUseId) {
+                getDisplay().asyncExec(() -> {
+                    if (renderedToolUseIds.add(toolUseId)) {
+                        appendToolUse(toolName, input.toString(), toolUseId);
+                    }
+                });
+            }
+
+            @Override
             public void onToolResult(JsonNode message) {
+                getDisplay().asyncExec(() -> renderToolResult(message));
             }
 
             @Override
             public void onSessionId(String sid) {
+            }
+
+            @Override
+            public void onTaskStarted(String taskId, String description, String toolUseId) {
+                getDisplay().asyncExec(() -> appendTaskStatus("Agent started: " + description));
+            }
+
+            @Override
+            public void onTaskProgress(String taskId, String description, String lastToolName) {
+                getDisplay().asyncExec(() -> appendTaskStatus("  " + description + " (" + lastToolName + ")"));
+            }
+
+            @Override
+            public void onTaskCompleted(String taskId, String summary) {
+                getDisplay().asyncExec(() -> appendTaskStatus("Agent completed: " + summary));
             }
 
             @Override
@@ -355,34 +528,85 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
     // WebView2 message rendering
     // =========================================================================
 
+    private void execMessages(String script) {
+        if (messagesWebView.isDisposed()) return;
+        if (!messagesReady) {
+            if (pendingMessages != null) {
+                String captured = script;
+                pendingMessages.add(() -> messagesWebView.executeScript(captured, null));
+            }
+            return;
+        }
+        messagesWebView.executeScript(script, null);
+    }
+
     private void appendUserMessage(String text) {
-        if (!messagesReady || messagesWebView.isDisposed()) return;
-        messagesWebView.executeScript("addMsg('You:', 'role-user', " + toJs(text) + ")", null);
+        execMessages("addMsg('You:', 'role-user', " + toJs(text) + ")");
     }
 
     private void startAssistantStream() {
-        if (!messagesReady || messagesWebView.isDisposed()) return;
-        messagesWebView.executeScript("startStream()", null);
+        execMessages("startStream()");
     }
 
     private void appendStreamDelta(String text) {
-        if (!messagesReady || messagesWebView.isDisposed()) return;
-        messagesWebView.executeScript("appendDelta(" + toJs(text) + ")", null);
+        execMessages("appendDelta(" + toJs(text) + ")");
     }
 
     private void finalizeAssistantStream() {
-        if (!messagesReady || messagesWebView.isDisposed()) return;
-        messagesWebView.executeScript("endStream()", null);
+        execMessages("endStream()");
     }
 
     private void appendCostSummary(String summary) {
-        if (!messagesReady || messagesWebView.isDisposed()) return;
-        messagesWebView.executeScript("addCost(" + toJs(summary) + ")", null);
+        execMessages("addCost(" + toJs(summary) + ")");
     }
 
     private void appendError(String error) {
-        if (!messagesReady || messagesWebView.isDisposed()) return;
-        messagesWebView.executeScript("addMsg('Error:', 'role-error', " + toJs(error) + ")", null);
+        execMessages("addMsg('Error:', 'role-error', " + toJs(error) + ")");
+    }
+
+    private void appendToolUse(String toolName, String inputJson, String toolUseId) {
+        execMessages("addToolUse(" + toJs(toolName) + "," + toJs(inputJson) + "," + toJs(toolUseId) + ")");
+    }
+
+    private void appendToolResult(String toolUseId, String resultText, boolean isError) {
+        execMessages("addToolResult(" + toJs(toolUseId) + "," + toJs(resultText) + "," + isError + ")");
+    }
+
+    private void appendTaskStatus(String text) {
+        execMessages("addTaskStatus(" + toJs(text) + ")");
+    }
+
+    private void renderToolResult(JsonNode message) {
+        JsonNode content = message.path("message").path("content");
+        if (content.isArray()) {
+            for (JsonNode block : content) {
+                if ("tool_result".equals(block.path("type").asText())) {
+                    String toolUseId = block.path("tool_use_id").asText("");
+                    boolean isError = block.path("is_error").asBoolean(false);
+                    // Content can be a string or an array of text blocks
+                    JsonNode contentNode = block.path("content");
+                    String text;
+                    if (contentNode.isArray()) {
+                        StringBuilder sb = new StringBuilder();
+                        for (JsonNode item : contentNode) {
+                            if ("text".equals(item.path("type").asText())) {
+                                if (!sb.isEmpty()) sb.append("\n");
+                                sb.append(item.path("text").asText(""));
+                            }
+                        }
+                        text = sb.toString();
+                    } else {
+                        text = contentNode.asText("");
+                    }
+                    appendToolResult(toolUseId, text, isError);
+                }
+            }
+        }
+        // Also check the convenience field
+        JsonNode toolUseResult = message.path("tool_use_result");
+        if (toolUseResult.isTextual()) {
+            // Already handled via content blocks above
+        }
     }
 
     private void appendRawLine(String line, boolean isInput) {
@@ -396,9 +620,14 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
 
     private Path resolveSessionFile(Path chatsDir, String uuid) {
         if (uuid == null || !Files.isDirectory(chatsDir)) return null;
+        String fileUuid = uuid.replace('-', '_');
         try (var stream = Files.list(chatsDir)) {
             return stream
-                    .filter(p -> p.getFileName().toString().endsWith("_" + uuid + ".json"))
+                    .filter(p -> {
+                        String name = p.getFileName().toString();
+                        return name.endsWith("_" + fileUuid + ".json")
+                                || name.endsWith("_" + uuid + ".json"); // backwards compat
+                    })
                     .findFirst()
                     .orElse(null);
         } catch (IOException e) {
@@ -411,7 +640,8 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
         try {
             Files.createDirectories(chatsDir);
             String timestamp = LocalDateTime.now().format(Globals.FILENAME_TIMESTAMP_FORMAT);
-            Path file = chatsDir.resolve(timestamp + "_" + uuid + ".json");
+            String fileUuid = uuid.replace('-', '_');
+            Path file = chatsDir.resolve(timestamp + "_" + fileUuid + ".json");
             String header = mapper.writeValueAsString(mapper.createObjectNode()
                     .put("sessionId", uuid)
                     .put("chatName", chatName)
@@ -433,6 +663,8 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
     private void replayStoredMessages() {
         if (storedLines == null || storedLines.size() <= 1) return;
 
+        Set<String> replayedToolUseIds = new HashSet<>();
+
         for (int i = 1; i < storedLines.size(); i++) {
             String line = storedLines.get(i);
             if (line.isBlank()) continue;
@@ -440,8 +672,9 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
             try {
                 JsonNode node = mapper.readTree(line);
 
-                // User prompt
-                if (node.has("role") && "user".equals(node.path("role").asText())) {
+                // User prompt (synthetic line with "role" and "text")
+                if (node.has("role") && "user".equals(node.path("role").asText())
+                        && node.has("text")) {
                     appendUserMessage(node.path("text").asText(""));
                     continue;
                 }
@@ -449,19 +682,52 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
                 String type = node.path("type").asText("");
                 switch (type) {
                     case "assistant" -> {
-                        // Extract text from message.content array
                         JsonNode content = node.path("message").path("content");
-                        StringBuilder sb = new StringBuilder();
                         if (content.isArray()) {
+                            StringBuilder textSb = new StringBuilder();
                             for (JsonNode block : content) {
-                                if ("text".equals(block.path("type").asText())) {
-                                    if (!sb.isEmpty()) sb.append("\n");
-                                    sb.append(block.path("text").asText(""));
+                                String blockType = block.path("type").asText("");
+                                if ("text".equals(blockType)) {
+                                    if (!textSb.isEmpty()) textSb.append("\n");
+                                    textSb.append(block.path("text").asText(""));
+                                } else if ("tool_use".equals(blockType)) {
+                                    String toolUseId = block.path("id").asText("");
+                                    if (replayedToolUseIds.add(toolUseId)) {
+                                        // Flush any accumulated text before the tool block
+                                        if (!textSb.isEmpty()) {
+                                            appendUserMessage("Claude:", "role-assistant", textSb.toString());
+                                            textSb.setLength(0);
+                                        }
+                                        appendToolUse(
+                                                block.path("name").asText(""),
+                                                block.path("input").toString(),
+                                                toolUseId);
+                                    }
                                 }
                             }
+                            // Flush remaining text
+                            if (!textSb.isEmpty()) {
+                                appendUserMessage("Claude:", "role-assistant", textSb.toString());
+                            }
                         }
-                        if (!sb.isEmpty()) {
-                            appendUserMessage("Claude:", "role-assistant", sb.toString());
+                    }
+                    case "user" -> {
+                        // Tool result — only top-level
+                        String parentToolUseId = node.path("parent_tool_use_id").asText(null);
+                        if (parentToolUseId == null || node.path("parent_tool_use_id").isNull()) {
+                            renderToolResult(node);
+                        }
+                    }
+                    case "system" -> {
+                        String subtype = node.path("subtype").asText("");
+                        switch (subtype) {
+                            case "task_started" -> appendTaskStatus(
+                                    "Agent started: " + node.path("description").asText(""));
+                            case "task_progress" -> appendTaskStatus(
+                                    "  " + node.path("description").asText("") +
+                                    " (" + node.path("last_tool_name").asText("") + ")");
+                            case "task_notification" -> appendTaskStatus(
+                                    "Agent completed: " + node.path("summary").asText(""));
                         }
                     }
                     case "result" -> {
@@ -470,7 +736,7 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
                         String summary = String.format("$%.4f | %d turn%s", cost, turns, turns == 1 ? "" : "s");
                         appendCostSummary(summary);
                     }
-                    // system, stream_event — skip
+                    // stream_event — skip (text was captured in assistant message)
                 }
             } catch (Exception e) {
                 log.warn("Failed to parse stored line for replay: {}", line, e);
@@ -509,6 +775,77 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
     private void appendUserMessage(String role, String roleClass, String text) {
         if (!messagesReady || messagesWebView.isDisposed()) return;
         messagesWebView.executeScript("addMsg(" + toJs(role) + "," + toJs(roleClass) + "," + toJs(text) + ")", null);
+    }
+
+    // =========================================================================
+    // MCP config
+    // =========================================================================
+
+    private void addMcpDir(String dir) {
+        if (mcpConfig.getDirs().contains(dir)) return;
+        mcpConfig.getDirs().add(dir);
+        mcpConfig.save(mcpConfigFile);
+        dirList.add(dir);
+        recreateSessionContext();
+    }
+
+    private void saveMcpDirs() {
+        List<String> dirs = new ArrayList<>();
+        for (String item : dirList.getItems()) {
+            dirs.add(item);
+        }
+        mcpConfig.setDirs(dirs);
+        mcpConfig.save(mcpConfigFile);
+    }
+
+    private void recreateSessionContext() {
+        HeadlessRiderSubapp hrSubapp = (HeadlessRiderSubapp) getOwnerSubapp();
+        String wdStr = workingDirectory != null ? workingDirectory : getApp().getWorkingDirectory().toString();
+        hrSubapp.createSessionContext(frameUuid, wdStr, mcpConfig.getDirs());
+    }
+
+    private void populateDirList() {
+        if (dirList == null || dirList.isDisposed()) return;
+        dirList.removeAll();
+        for (String dir : mcpConfig.getDirs()) {
+            dirList.add(dir);
+        }
+    }
+
+    /**
+     * Derive MCP config file path from session file path.
+     * Session: {timestamp}_{uuid}.json → MCP: {timestamp}_{uuid}_mcp.json
+     */
+    private Path mcpConfigPathFromSession(Path sessionFilePath) {
+        if (sessionFilePath == null) return null;
+        String name = sessionFilePath.getFileName().toString();
+        String mcpName = name.replaceFirst("\\.json$", "_mcp.json");
+        return sessionFilePath.getParent().resolve(mcpName);
+    }
+
+    /**
+     * Write the MCP CLI config file that gets passed to claude --mcp-config.
+     * Points to this session's context on the shared HTTP MCP server.
+     * Derived from session file: {timestamp}_{uuid}.json → {timestamp}_{uuid}_cli_mcp.json
+     */
+    private Path writeMcpCliConfig(Path sessionFilePath, int port, String uuid) {
+        if (sessionFilePath == null) return null;
+        try {
+            String name = sessionFilePath.getFileName().toString();
+            String cliName = name.replaceFirst("\\.json$", "_cli_mcp.json");
+            Path file = sessionFilePath.getParent().resolve(cliName);
+            String url = "http://localhost:" + port + "/" + uuid + "/mcp";
+            String json = mapper.writerWithDefaultPrettyPrinter().writeValueAsString(
+                    mapper.createObjectNode().set("mcpServers",
+                            mapper.createObjectNode().set("ds-dev-mcp",
+                                    mapper.createObjectNode().put("type", "http").put("url", url))));
+            Files.writeString(file, json, StandardCharsets.UTF_8);
+            log.debug("Wrote CLI MCP config: {}", file);
+            return file;
+        } catch (Exception e) {
+            log.error("Failed to write CLI MCP config", e);
+            return null;
+        }
     }
 
     // =========================================================================

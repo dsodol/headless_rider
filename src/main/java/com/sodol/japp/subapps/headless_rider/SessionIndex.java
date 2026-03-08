@@ -16,6 +16,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 public class SessionIndex {
     private static final Logger log = LoggerFactory.getLogger(MethodHandles.lookup().lookupClass());
@@ -43,6 +44,13 @@ public class SessionIndex {
 
     public List<SessionEntry> getSessions() {
         return sessions;
+    }
+
+    /**
+     * Get all known working directories, including those with no remaining sessions.
+     */
+    public Set<String> getKnownDirectories() {
+        return nextSessionNumbers.keySet();
     }
 
     public SessionEntry findBySessionId(String sessionId) {
