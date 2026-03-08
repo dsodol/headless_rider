@@ -1,0 +1,13 @@
+{
+  "permissions": {
+    "deny": [
+      "Bash"
+    ],
+    "allow": [
+      "mcp__ds-dev-mcp__*"
+    ]
+  },
+  "outputStyle": "Explanatory",
+  "spinnerTipsEnabled": false
+}
+

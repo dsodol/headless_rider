@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project name="headless_rider" default="compile" basedir=".">
+
+    <property name="src.dir" value="../japp/src"/>
+    <property name="src.local.dir" value="src"/>
+    <property name="out.dir" value="out"/>
+    <property name="lib.dir" value="../japp/lib"/>
+    <property name="lib.local.dir" value="lib"/>
+
+    <path id="classpath">
+        <fileset dir="${lib.dir}" includes="*.jar" erroronmissingdir="false"/>
+        <fileset dir="${lib.local.dir}" includes="*.jar" erroronmissingdir="false"/>
+    </path>
+
+    <target name="init">
+        <mkdir dir="${out.dir}"/>
+    </target>
+
+    <target name="compile" depends="init">
+        <javac destdir="${out.dir}" includeantruntime="false">
+            <src path="${src.dir}"/>
+            <src path="${src.local.dir}"/>
+            <classpath refid="classpath"/>
+        </javac>
+    </target>
+
+    <target name="clean">
+        <delete dir="${out.dir}"/>
+    </target>
+
+</project>

@@ -1,0 +1,15 @@
+### IntelliJ IDEA ###
+out/
+!**/src/main/**/out/
+!**/src/test/**/out/
+.kotlin
+
+logs/
+data_runtime/
+test_reports/
+
+
+# Build number (local counter)
+src/main/java/com/sodol/infra/buildnumber/BuildNumber.java
+
+src_ref_not_gitted/

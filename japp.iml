@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<module type="JAVA_MODULE" version="4">
+  <component name="NewModuleRootManager">
+    <output url="file://$MODULE_DIR$/out" />
+    <output-test url="file://$MODULE_DIR$/out/test/japp" />
+    <exclude-output />
+    <content url="file://$MODULE_DIR$/../japp">
+      <sourceFolder url="file://$MODULE_DIR$/../japp/src/main/java" isTestSource="false" />
+      <excludeFolder url="file://$MODULE_DIR$/../japp/data_runtime" />
+      <excludeFolder url="file://$MODULE_DIR$/../japp/logs" />
+      <excludeFolder url="file://$MODULE_DIR$/../japp/out" />
+      <excludeFolder url="file://$MODULE_DIR$/../japp/src_ref_not_gitted" />
+      <excludeFolder url="file://$MODULE_DIR$/../japp/test_reports" />
+    </content>
+    <orderEntry type="inheritedJdk" />
+    <orderEntry type="sourceFolder" forTests="false" />
+    <orderEntry type="library" name="lib" level="project" />
+  </component>
+</module>
