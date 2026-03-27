@@ -120,6 +120,10 @@ public class HeadlessRiderSubapp extends Subapp implements DS_SingleRowCfg {
         log.info("Session {} closed, MCP context will be cleaned up on shutdown", sessionId);
     }
 
+    public SystemPromptLibrary getPromptLibrary() {
+        return promptLibrary;
+    }
+
     public int getMcpPort() {
         return mcpPort;
     }

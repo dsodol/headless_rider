@@ -69,6 +69,13 @@ public class SessionIndex {
         save();
     }
 
+    public void addDirectory(String dir) {
+        if (!nextSessionNumbers.containsKey(dir)) {
+            nextSessionNumbers.put(dir, 1);
+            save();
+        }
+    }
+
     public SessionEntry findBySessionId(String sessionId) {
         for (SessionEntry entry : sessions) {
             if (entry.sessionId.equals(sessionId)) {

@@ -14,6 +14,9 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.lang.invoke.MethodHandles;
+import org.eclipse.swt.widgets.DirectoryDialog;
+
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -97,6 +100,66 @@ public class SessionListFrame extends SingletonFrame {
                 });
             }
 
+            // "Set Default Prompt..." — only on directory nodes
+            if (dir != null) {
+                MenuItem promptItem = new MenuItem(menu, SWT.PUSH);
+                SessionIndex index = subapp.getSessionIndex();
+                String currentDefault = index != null ? index.getDefaultPrompt(dir) : null;
+                promptItem.setText("Set Default Prompt..." + (currentDefault != null ? " [" + currentDefault + "]" : ""));
+                String capturedDir = dir;
+                promptItem.addListener(SWT.Selection, ev -> {
+                    SystemPromptLibrary lib = subapp.getPromptLibrary();
+                    if (lib == null) return;
+                    List<String> names = new ArrayList<>(lib.getPrompts().keySet());
+                    if (names.isEmpty()) return;
+
+                    // Simple list dialog using a popup shell
+                    org.eclipse.swt.widgets.Shell dlg = new org.eclipse.swt.widgets.Shell(
+                            tree.getShell(), SWT.DIALOG_TRIM | SWT.APPLICATION_MODAL);
+                    dlg.setText("Default Prompt for " + Path.of(capturedDir).getFileName());
+                    dlg.setLayout(new org.eclipse.swt.layout.GridLayout(1, false));
+
+                    org.eclipse.swt.widgets.List listWidget = new org.eclipse.swt.widgets.List(
+                            dlg, SWT.BORDER | SWT.SINGLE);
+                    listWidget.setLayoutData(new org.eclipse.swt.layout.GridData(SWT.FILL, SWT.FILL, true, true));
+                    listWidget.add("(none)");
+                    for (String n : names) listWidget.add(n);
+
+                    // Pre-select current default
+                    if (currentDefault != null) {
+                        int idx = names.indexOf(currentDefault);
+                        if (idx >= 0) listWidget.select(idx + 1); // +1 for "(none)"
+                    } else {
+                        listWidget.select(0);
+                    }
+
+                    org.eclipse.swt.widgets.Button okBtn = new org.eclipse.swt.widgets.Button(dlg, SWT.PUSH);
+                    okBtn.setText("OK");
+                    okBtn.setLayoutData(new org.eclipse.swt.layout.GridData(SWT.RIGHT, SWT.CENTER, false, false));
+                    okBtn.addListener(SWT.Selection, ev2 -> {
+                        int sel = listWidget.getSelectionIndex();
+                        if (sel == 0) {
+                            // "(none)" selected — remove default
+                            subapp.getSessionIndex().getDefaultPrompts().remove(capturedDir);
+                            subapp.getSessionIndex().save();
+                        } else if (sel > 0) {
+                            subapp.getSessionIndex().setDefaultPrompt(capturedDir, names.get(sel - 1));
+                        }
+                        dlg.dispose();
+                    });
+
+                    dlg.pack();
+                    dlg.setMinimumSize(250, 200);
+                    dlg.setSize(250, 200);
+                    var parentBounds = tree.getShell().getBounds();
+                    var dlgSize = dlg.getSize();
+                    dlg.setLocation(
+                            parentBounds.x + (parentBounds.width - dlgSize.x) / 2,
+                            parentBounds.y + (parentBounds.height - dlgSize.y) / 2);
+                    dlg.open();
+                });
+            }
+
             // "New Session"
             MenuItem newItem = new MenuItem(menu, SWT.PUSH);
             newItem.setText("New Session");
@@ -118,6 +181,22 @@ public class SessionListFrame extends SingletonFrame {
                     subapp.createNew(finalDir);
                 } else {
                     subapp.createNew();
+                }
+            });
+
+            // "Add Directory..."
+            MenuItem addDirItem = new MenuItem(menu, SWT.PUSH);
+            addDirItem.setText("Add Directory...");
+            addDirItem.addListener(SWT.Selection, ev -> {
+                DirectoryDialog dd = new DirectoryDialog(tree.getShell());
+                dd.setMessage("Select directory to add");
+                String selected = dd.open();
+                if (selected != null && Files.isDirectory(Path.of(selected))) {
+                    SessionIndex idx = subapp.getSessionIndex();
+                    if (idx != null) {
+                        idx.addDirectory(selected);
+                        refresh();
+                    }
                 }
             });
         });
