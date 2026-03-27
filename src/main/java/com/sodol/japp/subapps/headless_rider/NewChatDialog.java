@@ -23,6 +23,7 @@ public class NewChatDialog {
     private String name;
     private Path workingDirectory;
     private String systemPrompt;
+    private String initialPrompt;
     private boolean ok;
 
     public NewChatDialog(Shell parentShell, Path defaultDirectory,
@@ -133,6 +134,16 @@ public class NewChatDialog {
             }
         }
 
+        // Initial prompt
+        Label initialPromptLabel = new Label(shell, SWT.NONE);
+        initialPromptLabel.setText("Initial:");
+
+        Text initialPromptText = new Text(shell, SWT.BORDER);
+        GridData initialData = new GridData(SWT.FILL, SWT.CENTER, true, false);
+        initialData.horizontalSpan = 2;
+        initialPromptText.setLayoutData(initialData);
+        initialPromptText.setText("Hi, this is session start");
+
         // Buttons
         new Label(shell, SWT.NONE); // spacer
 
@@ -162,6 +173,7 @@ public class NewChatDialog {
             name = n;
             workingDirectory = Path.of(d);
             systemPrompt = promptText.getText().trim();
+            initialPrompt = initialPromptText.getText().trim();
             ok = true;
             shell.dispose();
         });
@@ -208,6 +220,10 @@ public class NewChatDialog {
 
     public String getSystemPrompt() {
         return systemPrompt;
+    }
+
+    public String getInitialPrompt() {
+        return initialPrompt;
     }
 
     private static String shortDirName(String path) {

@@ -198,6 +198,8 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
     private static final String CHATS_DIR = "data_runtime/headless_rider_chats";
 
     private String systemPrompt;
+    private String initialPrompt;
+    private boolean isNewSession;
     private ClaudeCodeSession session;
     private Path sessionFile;
     private List<String> storedLines;
@@ -235,6 +237,8 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
     public String getSessionFileName() { return sessionFile != null ? sessionFile.getFileName().toString() : null; }
     public String getSystemPrompt() { return systemPrompt; }
     public void setSystemPrompt(String systemPrompt) { this.systemPrompt = systemPrompt; }
+    public String getInitialPrompt() { return initialPrompt; }
+    public void setInitialPrompt(String initialPrompt) { this.initialPrompt = initialPrompt; }
 
     @Override
     public String getTitle() {
@@ -265,10 +269,15 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
             try {
                 storedLines = Files.readAllLines(sessionFile, StandardCharsets.UTF_8);
                 resume = storedLines.size() > 1; // more than just the header
-                // Restore systemPrompt from header if not already set
-                if (systemPrompt == null && !storedLines.isEmpty()) {
+                // Restore systemPrompt and initialPrompt from header if not already set
+                if (!storedLines.isEmpty()) {
                     JsonNode header = mapper.readTree(storedLines.get(0));
-                    systemPrompt = header.path("systemPrompt").asText(null);
+                    if (systemPrompt == null) {
+                        systemPrompt = header.path("systemPrompt").asText(null);
+                    }
+                    if (initialPrompt == null) {
+                        initialPrompt = header.path("initialPrompt").asText(null);
+                    }
                 }
             } catch (IOException e) {
                 log.error("Failed to read session file: {}", sessionFile, e);
@@ -277,6 +286,7 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
         } else {
             // New session — create the file with header
             sessionFile = createSessionFile(chatsDir, frameUuid);
+            isNewSession = true;
         }
 
         session = new ClaudeCodeSession(wd, frameUuid, resume, sessionFile);
@@ -331,6 +341,10 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
                     if (pendingMessages != null) {
                         for (Runnable r : pendingMessages) r.run();
                         pendingMessages = null;
+                    }
+                    // Auto-send initial prompt for new sessions
+                    if (isNewSession && initialPrompt != null && !initialPrompt.isEmpty()) {
+                        sendMessage(initialPrompt);
                     }
                 });
             }
@@ -444,8 +458,11 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
     private void sendMessage() {
         String text = inputArea.getText();
         if (text == null || text.trim().isEmpty()) return;
-
         inputArea.clearAndFocus();
+        sendMessage(text);
+    }
+
+    private void sendMessage(String text) {
         startThinking();
 
         appendUserMessage(text);
@@ -657,6 +674,9 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
                     .put("createdAt", LocalDateTime.now().format(Globals.TIMESTAMP_FORMAT));
             if (systemPrompt != null) {
                 headerNode.put("systemPrompt", systemPrompt);
+            }
+            if (initialPrompt != null) {
+                headerNode.put("initialPrompt", initialPrompt);
             }
             String header = mapper.writeValueAsString(headerNode);
             Files.writeString(file, header + "\n", StandardCharsets.UTF_8);

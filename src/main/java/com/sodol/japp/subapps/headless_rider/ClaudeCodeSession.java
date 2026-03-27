@@ -227,9 +227,9 @@ public class ClaudeCodeSession {
             cmd.add("");
         }
 
-        if (systemPrompt != null && !systemPrompt.isEmpty()) {
+        if (firstSend && systemPrompt != null && !systemPrompt.trim().isEmpty()) {
             cmd.add("--system-prompt");
-            cmd.add(systemPrompt);
+            cmd.add(systemPrompt.trim());
         }
 
         cmd.add(prompt);

@@ -165,6 +165,7 @@ public class HeadlessRiderSubapp extends Subapp implements DS_SingleRowCfg {
         frame.setChatName(dialog.getName());
         frame.setWorkingDirectory(dialog.getWorkingDirectory().toString());
         frame.setSystemPrompt(dialog.getSystemPrompt());
+        frame.setInitialPrompt(dialog.getInitialPrompt());
         frame.createContent();
 
         openFrames.put(uuid, frame);
@@ -176,7 +177,8 @@ public class HeadlessRiderSubapp extends Subapp implements DS_SingleRowCfg {
                     dialog.getWorkingDirectory().toString(),
                     java.time.LocalDateTime.now().format(Globals.TIMESTAMP_FORMAT),
                     frame.getSessionFileName(),
-                    dialog.getSystemPrompt());
+                    dialog.getSystemPrompt(),
+                    dialog.getInitialPrompt());
             sessionListFrame.refresh();
         }
 
