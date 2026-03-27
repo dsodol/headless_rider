@@ -132,9 +132,10 @@ public class ClaudeCodeSession {
      * @param model    model alias: "opus", "sonnet", "haiku"
      * @param toolsEnabled true for full tools, false for chat-only
      * @param mcpConfigPath path to MCP config JSON (used when toolsEnabled), or null
+     * @param systemPrompt system prompt text, or null/empty for no system prompt
      * @param callbacks callbacks for streaming events
      */
-    public void send(String prompt, String model, boolean toolsEnabled, String mcpConfigPath, Callbacks callbacks) {
+    public void send(String prompt, String model, boolean toolsEnabled, String mcpConfigPath, String systemPrompt, Callbacks callbacks) {
         if (busy) {
             callbacks.onError("Session is busy");
             return;
@@ -145,7 +146,7 @@ public class ClaudeCodeSession {
         // Append user prompt to session file
         appendToSessionFile("{\"role\":\"user\",\"text\":" + escapeJson(prompt) + "}");
 
-        List<String> command = buildCommand(prompt, model, toolsEnabled, mcpConfigPath);
+        List<String> command = buildCommand(prompt, model, toolsEnabled, mcpConfigPath, systemPrompt);
         log.info("Executing: {}", String.join(" ", command));
 
         // Emit the command as a synthetic raw line (for Raw tab and session file)
@@ -193,7 +194,7 @@ public class ClaudeCodeSession {
         }
     }
 
-    private List<String> buildCommand(String prompt, String model, boolean toolsEnabled, String mcpConfigPath) {
+    private List<String> buildCommand(String prompt, String model, boolean toolsEnabled, String mcpConfigPath, String systemPrompt) {
         List<String> cmd = new ArrayList<>();
         cmd.add("claude");
         cmd.add("--print");
@@ -226,8 +227,10 @@ public class ClaudeCodeSession {
             cmd.add("");
         }
 
-        cmd.add("--system-prompt");
-        cmd.add("This session is not about a software project. It is a chat.");
+        if (systemPrompt != null && !systemPrompt.isEmpty()) {
+            cmd.add("--system-prompt");
+            cmd.add(systemPrompt);
+        }
 
         cmd.add(prompt);
 

@@ -27,6 +27,7 @@ public class SessionIndex {
     private final Path indexFile;
     private final List<SessionEntry> sessions = new ArrayList<>();
     private final Map<String, Integer> nextSessionNumbers = new HashMap<>();
+    private final Map<String, String> defaultPrompts = new HashMap<>();
 
     public SessionIndex(Path chatsDir) {
         this.chatsDir = chatsDir;
@@ -40,6 +41,7 @@ public class SessionIndex {
         public String workingDirectory;
         public String createdAt;
         public String fileName;
+        public String systemPrompt;
     }
 
     public List<SessionEntry> getSessions() {
@@ -51,6 +53,19 @@ public class SessionIndex {
      */
     public Set<String> getKnownDirectories() {
         return nextSessionNumbers.keySet();
+    }
+
+    public Map<String, String> getDefaultPrompts() {
+        return defaultPrompts;
+    }
+
+    public String getDefaultPrompt(String workingDirectory) {
+        return defaultPrompts.get(workingDirectory);
+    }
+
+    public void setDefaultPrompt(String workingDirectory, String promptName) {
+        defaultPrompts.put(workingDirectory, promptName);
+        save();
     }
 
     public SessionEntry findBySessionId(String sessionId) {
@@ -75,6 +90,7 @@ public class SessionIndex {
 
             sessions.clear();
             nextSessionNumbers.clear();
+            defaultPrompts.clear();
 
             JsonNode sessionsNode = root.path("sessions");
             if (sessionsNode.isArray()) {
@@ -86,6 +102,7 @@ public class SessionIndex {
                     entry.workingDirectory = node.path("workingDirectory").asText("");
                     entry.createdAt = node.path("createdAt").asText("");
                     entry.fileName = node.path("fileName").asText("");
+                    entry.systemPrompt = node.path("systemPrompt").asText(null);
                     sessions.add(entry);
                 }
             }
@@ -96,6 +113,15 @@ public class SessionIndex {
                 while (it.hasNext()) {
                     var field = it.next();
                     nextSessionNumbers.put(field.getKey(), field.getValue().asInt(1));
+                }
+            }
+
+            JsonNode promptsNode = root.path("defaultPrompts");
+            if (promptsNode.isObject()) {
+                var it = promptsNode.fields();
+                while (it.hasNext()) {
+                    var field = it.next();
+                    defaultPrompts.put(field.getKey(), field.getValue().asText(""));
                 }
             }
 
@@ -121,11 +147,19 @@ public class SessionIndex {
                 node.put("workingDirectory", entry.workingDirectory);
                 node.put("createdAt", entry.createdAt);
                 node.put("fileName", entry.fileName);
+                if (entry.systemPrompt != null) {
+                    node.put("systemPrompt", entry.systemPrompt);
+                }
             }
 
             ObjectNode numbersNode = root.putObject("nextSessionNumbers");
             for (var e : nextSessionNumbers.entrySet()) {
                 numbersNode.put(e.getKey(), e.getValue());
+            }
+
+            ObjectNode promptsNode = root.putObject("defaultPrompts");
+            for (var e : defaultPrompts.entrySet()) {
+                promptsNode.put(e.getKey(), e.getValue());
             }
 
             String json = mapper.writerWithDefaultPrettyPrinter().writeValueAsString(root);
@@ -137,13 +171,14 @@ public class SessionIndex {
         }
     }
 
-    public SessionEntry addSession(String sessionId, String chatName, String workingDirectory, String createdAt, String fileName) {
+    public SessionEntry addSession(String sessionId, String chatName, String workingDirectory, String createdAt, String fileName, String systemPrompt) {
         SessionEntry entry = new SessionEntry();
         entry.sessionId = sessionId;
         entry.chatName = chatName;
         entry.workingDirectory = workingDirectory;
         entry.createdAt = createdAt;
         entry.fileName = fileName;
+        entry.systemPrompt = systemPrompt;
 
         int num = nextSessionNumbers.getOrDefault(workingDirectory, 1);
         entry.sessionNumber = num;
@@ -196,6 +231,7 @@ public class SessionIndex {
             String chatName = header.path("chatName").asText("");
             String workingDirectory = header.path("workingDirectory").asText("");
             String createdAt = header.path("createdAt").asText("");
+            String systemPrompt = header.path("systemPrompt").asText(null);
 
             SessionEntry entry = new SessionEntry();
             entry.sessionId = sessionId;
@@ -203,6 +239,7 @@ public class SessionIndex {
             entry.workingDirectory = workingDirectory;
             entry.createdAt = createdAt;
             entry.fileName = file.getFileName().toString();
+            entry.systemPrompt = systemPrompt;
 
             int num = nextSessionNumbers.getOrDefault(workingDirectory, 1);
             entry.sessionNumber = num;

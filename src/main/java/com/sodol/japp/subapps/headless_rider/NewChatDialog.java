@@ -7,29 +7,37 @@ import org.eclipse.swt.widgets.*;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
+import java.util.Map;
 
 /**
- * Dialog for creating a new chat. Captures chat name and working directory.
+ * Dialog for creating a new chat. Captures chat name, working directory, and system prompt.
  */
 public class NewChatDialog {
 
     private final Shell parentShell;
     private final Path defaultDirectory;
+    private final Map<String, String> promptLibrary;
+    private final String defaultPromptName;
 
     private String name;
     private Path workingDirectory;
+    private String systemPrompt;
     private boolean ok;
 
-    public NewChatDialog(Shell parentShell, Path defaultDirectory) {
+    public NewChatDialog(Shell parentShell, Path defaultDirectory,
+                         Map<String, String> promptLibrary, String defaultPromptName) {
         this.parentShell = parentShell;
         this.defaultDirectory = defaultDirectory;
+        this.promptLibrary = promptLibrary;
+        this.defaultPromptName = defaultPromptName;
     }
 
     /**
      * Opens the dialog. Returns true if user clicked OK, false if cancelled.
      */
     public boolean open() {
-        Shell shell = new Shell(parentShell, SWT.DIALOG_TRIM | SWT.APPLICATION_MODAL);
+        Shell shell = new Shell(parentShell, SWT.DIALOG_TRIM | SWT.APPLICATION_MODAL | SWT.RESIZE);
         shell.setText("New Chat");
         shell.setLayout(new GridLayout(3, false));
 
@@ -76,6 +84,55 @@ public class NewChatDialog {
             }
         });
 
+        // System prompt — library combo
+        Label promptLabel = new Label(shell, SWT.NONE);
+        promptLabel.setText("Prompt:");
+
+        Combo promptCombo = new Combo(shell, SWT.DROP_DOWN | SWT.READ_ONLY);
+        GridData comboData = new GridData(SWT.FILL, SWT.CENTER, true, false);
+        comboData.horizontalSpan = 2;
+        promptCombo.setLayoutData(comboData);
+
+        List<String> promptNames = List.copyOf(promptLibrary.keySet());
+        for (String pn : promptNames) {
+            promptCombo.add(pn);
+        }
+
+        // System prompt — text area
+        Label promptTextLabel = new Label(shell, SWT.NONE);
+        promptTextLabel.setLayoutData(new GridData(SWT.LEFT, SWT.TOP, false, false));
+        promptTextLabel.setText("");
+
+        Text promptText = new Text(shell, SWT.BORDER | SWT.MULTI | SWT.WRAP | SWT.V_SCROLL);
+        GridData promptTextData = new GridData(SWT.FILL, SWT.FILL, true, true);
+        promptTextData.horizontalSpan = 2;
+        promptTextData.heightHint = 80;
+        promptText.setLayoutData(promptTextData);
+
+        // Combo selection fills the text area
+        promptCombo.addListener(SWT.Selection, e -> {
+            int idx = promptCombo.getSelectionIndex();
+            if (idx >= 0 && idx < promptNames.size()) {
+                String selectedName = promptNames.get(idx);
+                String text = promptLibrary.get(selectedName);
+                if (text != null) {
+                    promptText.setText(text);
+                }
+            }
+        });
+
+        // Pre-select default prompt
+        if (defaultPromptName != null) {
+            int idx = promptNames.indexOf(defaultPromptName);
+            if (idx >= 0) {
+                promptCombo.select(idx);
+                String text = promptLibrary.get(defaultPromptName);
+                if (text != null) {
+                    promptText.setText(text);
+                }
+            }
+        }
+
         // Buttons
         new Label(shell, SWT.NONE); // spacer
 
@@ -104,6 +161,7 @@ public class NewChatDialog {
 
             name = n;
             workingDirectory = Path.of(d);
+            systemPrompt = promptText.getText().trim();
             ok = true;
             shell.dispose();
         });
@@ -118,8 +176,8 @@ public class NewChatDialog {
 
         shell.setDefaultButton(okButton);
         shell.pack();
-        shell.setMinimumSize(400, shell.getSize().y);
-        shell.setSize(400, shell.getSize().y);
+        shell.setMinimumSize(450, shell.getSize().y);
+        shell.setSize(450, shell.getSize().y);
 
         // Center on parent
         var parentBounds = parentShell.getBounds();
@@ -146,6 +204,10 @@ public class NewChatDialog {
 
     public Path getWorkingDirectory() {
         return workingDirectory;
+    }
+
+    public String getSystemPrompt() {
+        return systemPrompt;
     }
 
     private static String shortDirName(String path) {

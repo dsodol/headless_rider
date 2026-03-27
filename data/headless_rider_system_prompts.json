@@ -1,0 +1,5 @@
+{
+  "chat": "This session is not about a software project. It is a chat.",
+  "coding": "You are a coding assistant working on a software project. Read CLAUDE.md if it exists.",
+  "review": "You are reviewing code. Focus on bugs, clarity, and correctness."
+}

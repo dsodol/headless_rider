@@ -33,11 +33,14 @@ public class HeadlessRiderSubapp extends Subapp implements DS_SingleRowCfg {
 
     @DS_ORM protected int mcpPort = 8200;
 
+    private static final String PROMPTS_FILE = "data/headless_rider_system_prompts.json";
+
     private ToolbarButton toolbarButton;
     private MenuItem menuItem;
     private SessionIndex sessionIndex;
     private SessionListFrame sessionListFrame;
     private McpServerBackend mcpServer;
+    private SystemPromptLibrary promptLibrary;
 
     public HeadlessRiderSubapp(App app) {
         super(app);
@@ -47,6 +50,8 @@ public class HeadlessRiderSubapp extends Subapp implements DS_SingleRowCfg {
     @Override
     public void initSubapp() {
         loadCfg();
+
+        promptLibrary = SystemPromptLibrary.load(app.getWorkingDirectory().resolve(PROMPTS_FILE));
 
         Path chatsDir = app.getWorkingDirectory().resolve(CHATS_DIR);
         sessionIndex = new SessionIndex(chatsDir);
@@ -143,7 +148,10 @@ public class HeadlessRiderSubapp extends Subapp implements DS_SingleRowCfg {
     }
 
     public HeadlessRiderFrame createNew(Path defaultDirectory) {
-        NewChatDialog dialog = new NewChatDialog(app.getShell(), defaultDirectory);
+        String defaultPromptName = sessionIndex != null
+                ? sessionIndex.getDefaultPrompt(defaultDirectory.toString()) : null;
+        NewChatDialog dialog = new NewChatDialog(app.getShell(), defaultDirectory,
+                promptLibrary.getPrompts(), defaultPromptName);
         if (!dialog.open()) {
             return null;
         }
@@ -156,6 +164,7 @@ public class HeadlessRiderSubapp extends Subapp implements DS_SingleRowCfg {
         frame.setDisplayNumber(displayNum);
         frame.setChatName(dialog.getName());
         frame.setWorkingDirectory(dialog.getWorkingDirectory().toString());
+        frame.setSystemPrompt(dialog.getSystemPrompt());
         frame.createContent();
 
         openFrames.put(uuid, frame);
@@ -166,7 +175,8 @@ public class HeadlessRiderSubapp extends Subapp implements DS_SingleRowCfg {
             sessionIndex.addSession(uuid, dialog.getName(),
                     dialog.getWorkingDirectory().toString(),
                     java.time.LocalDateTime.now().format(Globals.TIMESTAMP_FORMAT),
-                    frame.getSessionFileName());
+                    frame.getSessionFileName(),
+                    dialog.getSystemPrompt());
             sessionListFrame.refresh();
         }
 

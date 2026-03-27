@@ -197,6 +197,7 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
 
     private static final String CHATS_DIR = "data_runtime/headless_rider_chats";
 
+    private String systemPrompt;
     private ClaudeCodeSession session;
     private Path sessionFile;
     private List<String> storedLines;
@@ -232,6 +233,8 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
     public String getWorkingDirectory() { return workingDirectory; }
     public void setWorkingDirectory(String workingDirectory) { this.workingDirectory = workingDirectory; }
     public String getSessionFileName() { return sessionFile != null ? sessionFile.getFileName().toString() : null; }
+    public String getSystemPrompt() { return systemPrompt; }
+    public void setSystemPrompt(String systemPrompt) { this.systemPrompt = systemPrompt; }
 
     @Override
     public String getTitle() {
@@ -262,6 +265,11 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
             try {
                 storedLines = Files.readAllLines(sessionFile, StandardCharsets.UTF_8);
                 resume = storedLines.size() > 1; // more than just the header
+                // Restore systemPrompt from header if not already set
+                if (systemPrompt == null && !storedLines.isEmpty()) {
+                    JsonNode header = mapper.readTree(storedLines.get(0));
+                    systemPrompt = header.path("systemPrompt").asText(null);
+                }
             } catch (IOException e) {
                 log.error("Failed to read session file: {}", sessionFile, e);
                 storedLines = null;
@@ -447,7 +455,7 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
         renderedToolUseIds.clear();
 
         String mcpPath = mcpCliConfigFile != null ? mcpCliConfigFile.toString() : null;
-        session.send(text, "sonnet", mcpPath != null, mcpPath, new ClaudeCodeSession.Callbacks() {
+        session.send(text, "sonnet", mcpPath != null, mcpPath, systemPrompt, new ClaudeCodeSession.Callbacks() {
             @Override
             public void onRawLine(String line) {
                 getDisplay().asyncExec(() -> appendRawLine(line, false));
@@ -642,11 +650,15 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
             String timestamp = LocalDateTime.now().format(Globals.FILENAME_TIMESTAMP_FORMAT);
             String fileUuid = uuid.replace('-', '_');
             Path file = chatsDir.resolve(timestamp + "_" + fileUuid + ".json");
-            String header = mapper.writeValueAsString(mapper.createObjectNode()
+            var headerNode = mapper.createObjectNode()
                     .put("sessionId", uuid)
                     .put("chatName", chatName)
                     .put("workingDirectory", workingDirectory)
-                    .put("createdAt", LocalDateTime.now().format(Globals.TIMESTAMP_FORMAT)));
+                    .put("createdAt", LocalDateTime.now().format(Globals.TIMESTAMP_FORMAT));
+            if (systemPrompt != null) {
+                headerNode.put("systemPrompt", systemPrompt);
+            }
+            String header = mapper.writeValueAsString(headerNode);
             Files.writeString(file, header + "\n", StandardCharsets.UTF_8);
             log.info("Created session file: {}", file);
             return file;
