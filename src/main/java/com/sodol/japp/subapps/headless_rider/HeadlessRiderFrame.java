@@ -311,7 +311,7 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
         // Messages tab
         CTabItem messagesTab = new CTabItem(tabFolder, SWT.NONE);
         messagesTab.setText("Messages");
-        messagesWebView = new DS_WebView2(tabFolder, SWT.NONE);
+        messagesWebView = new DS_WebView2(tabFolder, SWT.NONE, null, getApp().getWorkingDirectory().resolve("data_runtime/webview2_userdata"));
         messagesTab.setControl(messagesWebView);
         messagesWebView.onReady(() -> {
             if (!isDisposed() && !messagesWebView.isDisposed()) {
@@ -331,7 +331,7 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
         // Raw tab
         CTabItem rawTab = new CTabItem(tabFolder, SWT.NONE);
         rawTab.setText("Raw");
-        rawWebView = new DS_WebView2(tabFolder, SWT.NONE);
+        rawWebView = new DS_WebView2(tabFolder, SWT.NONE, null, getApp().getWorkingDirectory().resolve("data_runtime/webview2_userdata"));
         rawTab.setControl(rawWebView);
         rawWebView.onReady(() -> {
             if (!isDisposed() && !rawWebView.isDisposed()) {
