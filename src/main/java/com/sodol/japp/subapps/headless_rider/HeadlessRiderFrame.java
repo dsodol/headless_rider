@@ -113,21 +113,67 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
                 d.textContent = text;
                 document.getElementById('chat').appendChild(d);
             }
+            function toolSummary(name, inp) {
+                function trunc(s, n) { return s.length > n ? s.substring(0, n) + '...' : s; }
+                try {
+                    var o = (typeof inp === 'string') ? JSON.parse(inp) : inp;
+                    switch (name) {
+                        case 'Read': case 'Write': case 'Edit':
+                            if (o.file_path) return name + ' ' + o.file_path;
+                            break;
+                        case 'Glob':
+                            var s = name + ' ' + (o.pattern || '');
+                            if (o.path) s += ' in ' + o.path;
+                            return s;
+                        case 'Grep':
+                            var s = name + ' "' + (o.pattern || '') + '"';
+                            if (o.glob) s += ' ' + o.glob;
+                            if (o.path) s += ' in ' + o.path;
+                            return s;
+                        case 'Bash':
+                            if (o.command) return name + ' ' + trunc(o.command, 80);
+                            break;
+                        case 'Agent':
+                            if (o.description) return name + ' ' + trunc(o.description, 80);
+                            if (o.prompt) return name + ' ' + trunc(o.prompt, 80);
+                            break;
+                        case 'WebFetch':
+                            if (o.url) return name + ' ' + o.url;
+                            break;
+                        case 'WebSearch':
+                            if (o.query) return name + ' ' + o.query;
+                            break;
+                        case 'Skill':
+                            if (o.skill) return name + ' ' + o.skill;
+                            break;
+                        default:
+                            if (name.startsWith('mcp__')) {
+                                var parts = name.split('__');
+                                var short = parts.length >= 3 ? parts[2] : parts[parts.length - 1];
+                                var first = '';
+                                for (var k in o) { if (typeof o[k] === 'string' && o[k]) { first = ' ' + trunc(o[k], 60); break; } }
+                                return short + first;
+                            }
+                    }
+                } catch(e) {}
+                return name;
+            }
             function addToolUse(toolName, inputJson, toolUseId) {
                 var d = document.createElement('div');
                 d.className = 'tool-block';
                 d.id = 'tool-' + toolUseId;
+                var label = toolSummary(toolName, inputJson);
                 var header = document.createElement('div');
                 header.className = 'tool-header';
-                header.textContent = '\\u25b6 ' + toolName;
+                header.textContent = '\\u25b6 ' + label;
                 header.onclick = function() {
                     var body = this.nextElementSibling;
                     if (body.style.display === 'none') {
                         body.style.display = 'block';
-                        this.textContent = '\\u25bc ' + toolName;
+                        this.textContent = '\\u25bc ' + label;
                     } else {
                         body.style.display = 'none';
-                        this.textContent = '\\u25b6 ' + toolName;
+                        this.textContent = '\\u25b6 ' + label;
                     }
                 };
                 d.appendChild(header);
@@ -223,6 +269,7 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
     private final Set<String> renderedToolUseIds = new HashSet<>();
     private long thinkingStartMs;
     private boolean thinkingTimerActive;
+    private boolean streamActive;
 
     // MCP config
     private SessionMcpConfig mcpConfig;
@@ -633,14 +680,19 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
 
     private void startAssistantStream() {
         execMessages("startStream()");
+        streamActive = true;
     }
 
     private void appendStreamDelta(String text) {
+        if (!streamActive) {
+            startAssistantStream();
+        }
         execMessages("appendDelta(" + toJs(text) + ")");
     }
 
     private void finalizeAssistantStream() {
         execMessages("endStream()");
+        streamActive = false;
     }
 
     private void appendCostSummary(String summary) {
