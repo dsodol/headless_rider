@@ -68,7 +68,7 @@ public class HeadlessRiderSubapp extends Subapp implements DS_SingleRowCfg {
     private void startMcpServer() {
         McpBackendSettingsCfg settings = new McpBackendSettingsCfg() {
             @Override
-            public int getMcpPort() { return mcpPort; }
+            public int getMcpPort() { return HeadlessRiderSubapp.this.mcpPort; }
             @Override
             public boolean isStandaloneMode() { return true; }
             @Override
@@ -105,7 +105,7 @@ public class HeadlessRiderSubapp extends Subapp implements DS_SingleRowCfg {
                 workingDir, allRoots.toArray(new String[0]));
 
         McpContext ctx = mcpServer.getOrCreateContext(sessionId);
-        HeadlessRiderTools.registerTools(ctx, registry);
+        HeadlessRiderTools.registerTools(ctx, registry, app.getDisplay());
 
         log.info("Created MCP context for session {} with {} roots", sessionId, allRoots.size());
     }
@@ -170,6 +170,7 @@ public class HeadlessRiderSubapp extends Subapp implements DS_SingleRowCfg {
         frame.setWorkingDirectory(dialog.getWorkingDirectory().toString());
         frame.setSystemPrompt(dialog.getSystemPrompt());
         frame.setInitialPrompt(dialog.getInitialPrompt());
+        frame.setModel(dialog.getModel());
         frame.createContent();
 
         openFrames.put(uuid, frame);
@@ -182,7 +183,8 @@ public class HeadlessRiderSubapp extends Subapp implements DS_SingleRowCfg {
                     java.time.LocalDateTime.now().format(Globals.TIMESTAMP_FORMAT),
                     frame.getSessionFileName(),
                     dialog.getSystemPrompt(),
-                    dialog.getInitialPrompt());
+                    dialog.getInitialPrompt(),
+                    dialog.getModel());
             sessionListFrame.refresh();
         }
 

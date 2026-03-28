@@ -24,6 +24,7 @@ public class NewChatDialog {
     private Path workingDirectory;
     private String systemPrompt;
     private String initialPrompt;
+    private String model;
     private boolean ok;
 
     public NewChatDialog(Shell parentShell, Path defaultDirectory,
@@ -144,6 +145,18 @@ public class NewChatDialog {
         initialPromptText.setLayoutData(initialData);
         initialPromptText.setText("Hi, this is session start");
 
+        // Model
+        Label modelLabel = new Label(shell, SWT.NONE);
+        modelLabel.setText("Model:");
+
+        Combo modelCombo = new Combo(shell, SWT.DROP_DOWN | SWT.READ_ONLY);
+        GridData modelData = new GridData(SWT.FILL, SWT.CENTER, true, false);
+        modelData.horizontalSpan = 2;
+        modelCombo.setLayoutData(modelData);
+        String[] models = {"opus", "sonnet", "haiku"};
+        for (String m : models) modelCombo.add(m);
+        modelCombo.select(0); // opus default
+
         // Buttons
         new Label(shell, SWT.NONE); // spacer
 
@@ -174,6 +187,7 @@ public class NewChatDialog {
             workingDirectory = Path.of(d);
             systemPrompt = promptText.getText().trim();
             initialPrompt = initialPromptText.getText().trim();
+            model = modelCombo.getText();
             ok = true;
             shell.dispose();
         });
@@ -224,6 +238,10 @@ public class NewChatDialog {
 
     public String getInitialPrompt() {
         return initialPrompt;
+    }
+
+    public String getModel() {
+        return model;
     }
 
     private static String shortDirName(String path) {

@@ -4,6 +4,7 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sodol.japp.core.ContentFrame;
+import com.sodol.japp.core.FontDataCfg;
 import com.sodol.japp.core.Globals;
 import com.sodol.japp.core.PanelName;
 import com.sodol.japp.core.Subapp;
@@ -18,6 +19,7 @@ import org.eclipse.swt.custom.CTabItem;
 import org.eclipse.swt.layout.GridData;
 import org.eclipse.swt.layout.GridLayout;
 import org.eclipse.swt.widgets.Button;
+import org.eclipse.swt.widgets.Combo;
 import org.eclipse.swt.widgets.Composite;
 import org.eclipse.swt.widgets.Label;
 import org.slf4j.Logger;
@@ -40,26 +42,30 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
     private static final Logger log = LoggerFactory.getLogger(MethodHandles.lookup().lookupClass());
     private static final ObjectMapper mapper = new ObjectMapper();
 
-    private static final String EMPTY_MESSAGES_HTML = """
+    private static final String[] MODELS = {"opus", "sonnet", "haiku"};
+    private static final String DEFAULT_MODEL = "opus";
+
+    private static final String MESSAGES_FONT_PLACEHOLDER = "/*FONT*/";
+    private static final String MESSAGES_HTML_TEMPLATE = """
             <!DOCTYPE html>
             <html>
             <head><style>
-                body { background: white; margin: 0; padding: 16px; font-family: -apple-system, sans-serif; font-size: 14px; }
+                body { background: white; margin: 0; padding: 16px; /*FONT*/ }
                 .msg { margin-bottom: 16px; }
                 .role-user { font-weight: bold; color: #333; }
                 .role-assistant { font-weight: bold; color: #6b46c1; }
                 .role-error { font-weight: bold; color: #dc2626; }
                 .role-tool { font-weight: bold; color: #1a73e8; }
-                .cost { color: #888; font-size: 12px; margin-top: 8px; border-top: 1px solid #eee; padding-top: 8px; }
+                .cost { color: #888; font-size: 0.85em; margin-top: 8px; border-top: 1px solid #eee; padding-top: 8px; }
                 .content { white-space: pre-wrap; margin-top: 4px; }
                 #stream { white-space: pre-wrap; }
                 .tool-block { margin: 8px 0; border: 1px solid #e0e0e0; border-radius: 4px; background: #fafafa; }
-                .tool-header { padding: 6px 10px; cursor: pointer; font-family: monospace; font-size: 13px; color: #1a73e8; font-weight: bold; }
+                .tool-header { padding: 6px 10px; cursor: pointer; color: #1a73e8; font-weight: bold; }
                 .tool-header:hover { background: #f0f0f0; }
-                .tool-body { padding: 8px 10px; border-top: 1px solid #e0e0e0; margin: 0; white-space: pre-wrap; font-size: 12px; max-height: 400px; overflow-y: auto; }
+                .tool-body { padding: 8px 10px; border-top: 1px solid #e0e0e0; margin: 0; white-space: pre-wrap; max-height: 400px; overflow-y: auto; font-size: 0.9em; }
                 .tool-result { margin-top: 8px; padding-top: 8px; border-top: 1px dashed #ccc; }
                 .tool-error { color: #dc2626; }
-                .task-status { color: #888; font-size: 12px; font-style: italic; padding: 4px 0; }
+                .task-status { color: #888; font-size: 0.85em; font-style: italic; padding: 4px 0; }
             </style></head>
             <body><div id="chat"></div>
             <script>
@@ -158,11 +164,12 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
             </html>
             """;
 
-    private static final String EMPTY_RAW_HTML = """
+    private static final String RAW_FONT_PLACEHOLDER = "/*RAW_FONT*/";
+    private static final String RAW_HTML_TEMPLATE = """
             <!DOCTYPE html>
             <html>
             <head><style>
-                body { background: white; color: #333; margin: 0; padding: 16px; font-family: monospace; font-size: 12px; }
+                body { background: white; color: #333; margin: 0; padding: 16px; /*RAW_FONT*/ }
                 .line { margin-bottom: 6px; padding: 4px 8px; border-left: 3px solid #ddd; }
                 .line-input { border-left-color: #4a90d9; background: #f0f6ff; }
                 .line-output { border-left-color: #aaa; }
@@ -199,6 +206,7 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
 
     private String systemPrompt;
     private String initialPrompt;
+    private String model = DEFAULT_MODEL;
     private boolean isNewSession;
     private ClaudeCodeSession session;
     private Path sessionFile;
@@ -239,6 +247,8 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
     public void setSystemPrompt(String systemPrompt) { this.systemPrompt = systemPrompt; }
     public String getInitialPrompt() { return initialPrompt; }
     public void setInitialPrompt(String initialPrompt) { this.initialPrompt = initialPrompt; }
+    public String getModel() { return model; }
+    public void setModel(String model) { this.model = model; }
 
     @Override
     public String getTitle() {
@@ -278,6 +288,10 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
                     if (initialPrompt == null) {
                         initialPrompt = header.path("initialPrompt").asText(null);
                     }
+                    String headerModel = header.path("model").asText(null);
+                    if (headerModel != null) {
+                        model = headerModel;
+                    }
                 }
             } catch (IOException e) {
                 log.error("Failed to read session file: {}", sessionFile, e);
@@ -311,12 +325,21 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
 
         // Toolbar
         Composite toolbar = new Composite(this, SWT.BORDER);
-        toolbar.setLayout(new GridLayout(1, false));
+        toolbar.setLayout(new GridLayout(2, false));
         toolbar.setLayoutData(new GridData(SWT.FILL, SWT.TOP, true, false));
 
         Label wdLabel = new Label(toolbar, SWT.NONE);
         wdLabel.setText(wd.toString());
         wdLabel.setLayoutData(new GridData(SWT.FILL, SWT.CENTER, true, false));
+
+        Combo modelCombo = new Combo(toolbar, SWT.DROP_DOWN | SWT.READ_ONLY);
+        for (String m : MODELS) modelCombo.add(m);
+        int modelIdx = java.util.Arrays.asList(MODELS).indexOf(model);
+        if (modelIdx >= 0) modelCombo.select(modelIdx);
+        else { modelCombo.add(model); modelCombo.select(modelCombo.getItemCount() - 1); }
+        modelCombo.addListener(SWT.Selection, e -> {
+            model = modelCombo.getText();
+        });
 
         // Main sash: tabs on top, input on bottom
         sashForm = new DS_SashForm(this, SWT.VERTICAL);
@@ -334,7 +357,7 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
         messagesWebView.onReady(() -> {
             if (!isDisposed() && !messagesWebView.isDisposed()) {
                 getDisplay().asyncExec(() -> {
-                    messagesWebView.navigateToString(EMPTY_MESSAGES_HTML);
+                    messagesWebView.navigateToString(buildMessagesHtml());
                     messagesReady = true;
                     replayStoredMessages();
                     // Flush messages that arrived before the webview was ready
@@ -358,7 +381,7 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
         rawWebView.onReady(() -> {
             if (!isDisposed() && !rawWebView.isDisposed()) {
                 getDisplay().asyncExec(() -> {
-                    rawWebView.navigateToString(EMPTY_RAW_HTML);
+                    rawWebView.navigateToString(buildRawHtml());
                     rawReady = true;
                     replayStoredRawLines();
                 });
@@ -472,7 +495,7 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
         renderedToolUseIds.clear();
 
         String mcpPath = mcpCliConfigFile != null ? mcpCliConfigFile.toString() : null;
-        session.send(text, "sonnet", mcpPath != null, mcpPath, systemPrompt, new ClaudeCodeSession.Callbacks() {
+        session.send(text, model, mcpPath != null, mcpPath, systemPrompt, new ClaudeCodeSession.Callbacks() {
             @Override
             public void onRawLine(String line) {
                 getDisplay().asyncExec(() -> appendRawLine(line, false));
@@ -525,9 +548,9 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
             public void onResult(JsonNode result) {
                 getDisplay().asyncExec(() -> {
                     stopThinking();
-                    double cost = result.path("total_cost_usd").asDouble(0);
+                    long durationMs = result.path("duration_ms").asLong(0);
                     int turns = result.path("num_turns").asInt(0);
-                    String summary = String.format("$%.4f | %d turn%s", cost, turns, turns == 1 ? "" : "s");
+                    String summary = String.format("%.1fs | %d turn%s", durationMs / 1000.0, turns, turns == 1 ? "" : "s");
                     appendCostSummary(summary);
                     setStatus(String.format("Ready | Last: %s", summary));
                 });
@@ -547,6 +570,45 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
                 });
             }
         });
+    }
+
+    // =========================================================================
+    // =========================================================================
+    // Font management
+    // =========================================================================
+
+    private String buildMessagesFontCss() {
+        FontDataCfg fc = getApp().getDefaultEditorFontDataCfg();
+        return "font-family: '" + fc.getName() + "', sans-serif; font-size: " + fc.getHeight() + "pt;";
+    }
+
+    private String buildRawFontCss() {
+        FontDataCfg fc = getApp().getDefaultMonospacedFontDataCfg();
+        return "font-family: '" + fc.getName() + "', monospace; font-size: " + fc.getHeight() + "pt;";
+    }
+
+    private String buildMessagesHtml() {
+        return MESSAGES_HTML_TEMPLATE.replace(MESSAGES_FONT_PLACEHOLDER, buildMessagesFontCss());
+    }
+
+    private String buildRawHtml() {
+        return RAW_HTML_TEMPLATE.replace(RAW_FONT_PLACEHOLDER, buildRawFontCss());
+    }
+
+    private void applyFontViaJs(DS_WebView2 webView, FontDataCfg fc, String fallback) {
+        String js = "document.body.style.fontFamily=\"'" + fc.getName() + "', " + fallback + "\";"
+                + "document.body.style.fontSize='" + fc.getHeight() + "pt';";
+        webView.executeScript(js, null);
+    }
+
+    @Override
+    public void onAppConfigChanged() {
+        if (messagesReady && messagesWebView != null && !messagesWebView.isDisposed()) {
+            applyFontViaJs(messagesWebView, getApp().getDefaultEditorFontDataCfg(), "sans-serif");
+        }
+        if (rawReady && rawWebView != null && !rawWebView.isDisposed()) {
+            applyFontViaJs(rawWebView, getApp().getDefaultMonospacedFontDataCfg(), "monospace");
+        }
     }
 
     // =========================================================================
@@ -678,6 +740,9 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
             if (initialPrompt != null) {
                 headerNode.put("initialPrompt", initialPrompt);
             }
+            if (model != null) {
+                headerNode.put("model", model);
+            }
             String header = mapper.writeValueAsString(headerNode);
             Files.writeString(file, header + "\n", StandardCharsets.UTF_8);
             log.info("Created session file: {}", file);
@@ -763,9 +828,9 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
                         }
                     }
                     case "result" -> {
-                        double cost = node.path("total_cost_usd").asDouble(0);
+                        long durationMs = node.path("duration_ms").asLong(0);
                         int turns = node.path("num_turns").asInt(0);
-                        String summary = String.format("$%.4f | %d turn%s", cost, turns, turns == 1 ? "" : "s");
+                        String summary = String.format("%.1fs | %d turn%s", durationMs / 1000.0, turns, turns == 1 ? "" : "s");
                         appendCostSummary(summary);
                     }
                     // stream_event — skip (text was captured in assistant message)

@@ -2,6 +2,7 @@ package com.sodol.japp.subapps.headless_rider;
 
 import com.sodol.dscw.mcp.generic.McpContext;
 import com.sodol.dscw.mcp.tools.EchoTool;
+import org.eclipse.swt.widgets.Display;
 import com.sodol.dscw.mcp.tools.debug_tools.*;
 import com.sodol.dscw.mcp.tools.env_tools.*;
 import com.sodol.dscw.mcp.tools.file_tools.*;
@@ -21,8 +22,17 @@ public class HeadlessRiderTools {
      * @param registry Sandbox registry scoped to this session's directories
      */
     public static void registerTools(McpContext ctx, SandboxRegistryRealPaths registry) {
+        registerTools(ctx, registry, null);
+    }
+
+    public static void registerTools(McpContext ctx, SandboxRegistryRealPaths registry, Display display) {
 
         ctx.addTool(() -> new EchoTool(), EchoTool.schema());
+
+        // Permission prompt tool for Claude Code interactive prompts
+        if (display != null) {
+            ctx.addTool(() -> new PermissionPromptTool(display), PermissionPromptTool.schema());
+        }
 
         // File tools
         ctx.addTool(() -> new ListDirTool(registry, false, null), ListDirTool.schema(registry));

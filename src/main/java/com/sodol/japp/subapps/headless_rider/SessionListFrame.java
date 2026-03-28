@@ -3,8 +3,12 @@ package com.sodol.japp.subapps.headless_rider;
 import com.sodol.japp.core.PanelName;
 import com.sodol.japp.core.SingletonFrame;
 import org.eclipse.swt.SWT;
+import com.sodol.japp.core.FontDataCfg;
+import com.sodol.japp.core.Global_UI_Utils;
 import org.eclipse.swt.graphics.Font;
 import org.eclipse.swt.graphics.FontData;
+import org.eclipse.swt.graphics.GC;
+import org.eclipse.swt.graphics.Point;
 import org.eclipse.swt.layout.FillLayout;
 import org.eclipse.swt.widgets.Menu;
 import org.eclipse.swt.widgets.MenuItem;
@@ -28,6 +32,7 @@ public class SessionListFrame extends SingletonFrame {
 
     private final HeadlessRiderSubapp subapp;
     private Tree tree;
+    private Font treeFont;
     private Font boldFont;
 
     public SessionListFrame(HeadlessRiderSubapp subapp) {
@@ -52,12 +57,20 @@ public class SessionListFrame extends SingletonFrame {
 
         tree = new Tree(this, SWT.BORDER | SWT.SINGLE);
 
-        // Bold font for directory nodes
-        FontData[] fd = tree.getFont().getFontData();
-        for (FontData f : fd) {
-            f.setStyle(f.getStyle() | SWT.BOLD);
-        }
-        boldFont = new Font(tree.getDisplay(), fd);
+        updateFonts();
+
+        // Recalculate truncated directory labels on resize
+        tree.addListener(SWT.Resize, e -> updateDirectoryLabels());
+
+        // Tooltip showing full path for directory items
+        tree.addListener(SWT.MouseHover, e -> {
+            TreeItem item = tree.getItem(new org.eclipse.swt.graphics.Point(e.x, e.y));
+            if (item != null && item.getData("dir") != null) {
+                tree.setToolTipText((String) item.getData("dir"));
+            } else {
+                tree.setToolTipText(null);
+            }
+        });
 
         // Double-click opens session
         tree.addListener(SWT.MouseDoubleClick, e -> {
@@ -202,6 +215,26 @@ public class SessionListFrame extends SingletonFrame {
         });
     }
 
+    private void updateFonts() {
+        FontData appFd = getApp().getAppFontDataCfg().toFontData();
+
+        if (treeFont != null && !treeFont.isDisposed()) treeFont.dispose();
+        if (boldFont != null && !boldFont.isDisposed()) boldFont.dispose();
+
+        treeFont = Global_UI_Utils.createFont(appFd);
+        FontData boldFd = new FontData(appFd.getName(), appFd.getHeight(), appFd.getStyle() | SWT.BOLD);
+        boldFont = Global_UI_Utils.createFont(boldFd);
+
+        tree.setFont(treeFont);
+    }
+
+    @Override
+    public void onAppConfigChanged() {
+        if (tree == null || tree.isDisposed()) return;
+        updateFonts();
+        refresh();
+    }
+
     public void refresh() {
         if (tree == null || tree.isDisposed()) return;
 
@@ -244,13 +277,61 @@ public class SessionListFrame extends SingletonFrame {
 
             dirItem.setExpanded(true);
         }
+
+        updateDirectoryLabels();
+    }
+
+    private void updateDirectoryLabels() {
+        if (tree == null || tree.isDisposed()) return;
+
+        int availableWidth = tree.getClientArea().width;
+        if (availableWidth <= 0) return;
+
+        // Account for tree indent/margin (~20px for expand icon + padding)
+        availableWidth -= 20;
+
+        GC gc = new GC(tree);
+        gc.setFont(boldFont);
+
+        for (TreeItem dirItem : tree.getItems()) {
+            if (dirItem.isDisposed()) continue;
+            String fullPath = (String) dirItem.getData("dir");
+            if (fullPath == null) continue;
+
+            dirItem.setData("tooltip", fullPath);
+
+            Point extent = gc.textExtent(fullPath);
+            if (extent.x <= availableWidth) {
+                dirItem.setText(fullPath);
+            } else {
+                // Truncate from the left until it fits
+                String prefix = "...";
+                int prefixWidth = gc.textExtent(prefix).x;
+                String truncated = fullPath;
+                for (int i = 1; i < fullPath.length(); i++) {
+                    truncated = fullPath.substring(i);
+                    if (gc.textExtent(truncated).x + prefixWidth <= availableWidth) {
+                        // Try to break at a path separator
+                        int sep = truncated.indexOf('\\');
+                        if (sep < 0) sep = truncated.indexOf('/');
+                        if (sep >= 0 && sep < truncated.length() - 1) {
+                            truncated = truncated.substring(sep + 1);
+                        }
+                        truncated = prefix + truncated;
+                        break;
+                    }
+                }
+                dirItem.setText(truncated);
+            }
+        }
+
+        gc.dispose();
     }
 
     @Override
     public void dispose() {
-        if (boldFont != null && !boldFont.isDisposed()) {
-            boldFont.dispose();
-        }
+        if (treeFont != null && !treeFont.isDisposed()) treeFont.dispose();
+        if (boldFont != null && !boldFont.isDisposed()) boldFont.dispose();
         super.dispose();
     }
 }

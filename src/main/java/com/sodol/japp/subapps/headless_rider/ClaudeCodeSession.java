@@ -146,7 +146,7 @@ public class ClaudeCodeSession {
         // Append user prompt to session file
         appendToSessionFile("{\"role\":\"user\",\"text\":" + escapeJson(prompt) + "}");
 
-        List<String> command = buildCommand(prompt, model, toolsEnabled, mcpConfigPath, systemPrompt);
+        List<String> command = buildCommand(model, toolsEnabled, mcpConfigPath, systemPrompt);
         log.info("Executing: {}", String.join(" ", command));
 
         // Emit the command as a synthetic raw line (for Raw tab and session file)
@@ -165,8 +165,9 @@ public class ClaudeCodeSession {
             pb.redirectErrorStream(true);
             currentProcess = pb.start();
 
-            // closing stdin is CRUCIAL. Otherwise, Claude Code waits for input
+            // Write prompt to stdin (avoids command-line length limits and encoding issues)
             OutputStream stdin = currentProcess.getOutputStream();
+            stdin.write(prompt.getBytes(StandardCharsets.UTF_8));
             stdin.close();
 
             firstSend = false;
@@ -194,7 +195,7 @@ public class ClaudeCodeSession {
         }
     }
 
-    private List<String> buildCommand(String prompt, String model, boolean toolsEnabled, String mcpConfigPath, String systemPrompt) {
+    private List<String> buildCommand(String model, boolean toolsEnabled, String mcpConfigPath, String systemPrompt) {
         List<String> cmd = new ArrayList<>();
         cmd.add("claude");
         cmd.add("--print");
@@ -217,7 +218,7 @@ public class ClaudeCodeSession {
             cmd.add(sessionId);
         }
 
-         if (toolsEnabled) {
+        if (toolsEnabled) {
             if (mcpConfigPath != null && !mcpConfigPath.isEmpty()) {
                 cmd.add("--mcp-config");
                 cmd.add(mcpConfigPath);
@@ -227,13 +228,23 @@ public class ClaudeCodeSession {
             cmd.add("");
         }
 
-        if (firstSend && systemPrompt != null && !systemPrompt.trim().isEmpty()) {
-            cmd.add("--system-prompt");
-            cmd.add(systemPrompt.trim());
+        if (systemPrompt != null && !systemPrompt.trim().isEmpty()) {
+            Path promptFile = sessionFile.resolveSibling(sessionFile.getFileName() + "_sysprompt.txt");
+            if (!Files.exists(promptFile)) {
+                try {
+                    Files.writeString(promptFile, systemPrompt.trim(), StandardCharsets.UTF_8);
+                } catch (Exception e) {
+                    log.error("Failed to write system prompt file: {}", promptFile, e);
+                }
+            }
+            cmd.add("--system-prompt-file");
+            cmd.add(promptFile.toString());
         }
 
-        cmd.add(prompt);
+        cmd.add("--permission-prompt-tool");
+        cmd.add("mcp__ds-dev-mcp__permission_prompt");
 
+        // Prompt is piped via stdin, not passed as CLI arg
         return cmd;
     }
 

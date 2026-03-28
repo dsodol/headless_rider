@@ -43,6 +43,7 @@ public class SessionIndex {
         public String fileName;
         public String systemPrompt;
         public String initialPrompt;
+        public String model;
     }
 
     public List<SessionEntry> getSessions() {
@@ -112,6 +113,7 @@ public class SessionIndex {
                     entry.fileName = node.path("fileName").asText("");
                     entry.systemPrompt = node.path("systemPrompt").asText(null);
                     entry.initialPrompt = node.path("initialPrompt").asText(null);
+                    entry.model = node.path("model").asText(null);
                     sessions.add(entry);
                 }
             }
@@ -162,6 +164,9 @@ public class SessionIndex {
                 if (entry.initialPrompt != null) {
                     node.put("initialPrompt", entry.initialPrompt);
                 }
+                if (entry.model != null) {
+                    node.put("model", entry.model);
+                }
             }
 
             ObjectNode numbersNode = root.putObject("nextSessionNumbers");
@@ -183,7 +188,7 @@ public class SessionIndex {
         }
     }
 
-    public SessionEntry addSession(String sessionId, String chatName, String workingDirectory, String createdAt, String fileName, String systemPrompt, String initialPrompt) {
+    public SessionEntry addSession(String sessionId, String chatName, String workingDirectory, String createdAt, String fileName, String systemPrompt, String initialPrompt, String model) {
         SessionEntry entry = new SessionEntry();
         entry.sessionId = sessionId;
         entry.chatName = chatName;
@@ -192,6 +197,7 @@ public class SessionIndex {
         entry.fileName = fileName;
         entry.systemPrompt = systemPrompt;
         entry.initialPrompt = initialPrompt;
+        entry.model = model;
 
         int num = nextSessionNumbers.getOrDefault(workingDirectory, 1);
         entry.sessionNumber = num;
@@ -246,6 +252,7 @@ public class SessionIndex {
             String createdAt = header.path("createdAt").asText("");
             String systemPrompt = header.path("systemPrompt").asText(null);
             String initialPrompt = header.path("initialPrompt").asText(null);
+            String model = header.path("model").asText(null);
 
             SessionEntry entry = new SessionEntry();
             entry.sessionId = sessionId;
@@ -255,6 +262,7 @@ public class SessionIndex {
             entry.fileName = file.getFileName().toString();
             entry.systemPrompt = systemPrompt;
             entry.initialPrompt = initialPrompt;
+            entry.model = model;
 
             int num = nextSessionNumbers.getOrDefault(workingDirectory, 1);
             entry.sessionNumber = num;
