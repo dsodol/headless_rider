@@ -13,3 +13,5 @@ test_reports/
 src/main/java/com/sodol/infra/buildnumber/BuildNumber.java
 
 src_ref_not_gitted/
+
+src_word_addin/HeadlessRider/node_modules
