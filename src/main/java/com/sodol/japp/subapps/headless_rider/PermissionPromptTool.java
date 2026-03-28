@@ -1,5 +1,6 @@
 package com.sodol.japp.subapps.headless_rider;
 
+import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.annotation.JsonPropertyDescription;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -26,6 +27,7 @@ import java.util.Map;
  * Used with --permission-prompt-tool to intercept AskUserQuestion and tool approvals.
  * Shows an SWT dialog on the UI thread, blocks until user responds.
  */
+@JsonIgnoreProperties(ignoreUnknown = true)
 public class PermissionPromptTool extends McpTool {
     private static final Logger log = LoggerFactory.getLogger(MethodHandles.lookup().lookupClass());
     private static final ObjectMapper JSON = new ObjectMapper();

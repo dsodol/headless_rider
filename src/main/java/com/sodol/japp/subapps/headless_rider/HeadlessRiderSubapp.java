@@ -32,6 +32,8 @@ public class HeadlessRiderSubapp extends Subapp implements DS_SingleRowCfg {
     private static final String CHATS_DIR = "data_runtime/headless_rider_chats";
 
     @DS_ORM protected int mcpPort = 8200;
+    @DS_ORM protected int addinPort = 8210;
+    @DS_ORM protected String addinStaticDir = "src_word_addin/HeadlessRider";
 
     private static final String PROMPTS_FILE = "data/headless_rider_system_prompts.json";
 
@@ -41,6 +43,7 @@ public class HeadlessRiderSubapp extends Subapp implements DS_SingleRowCfg {
     private SessionListFrame sessionListFrame;
     private McpServerBackend mcpServer;
     private SystemPromptLibrary promptLibrary;
+    private AddinHttpsServer addinServer;
 
     public HeadlessRiderSubapp(App app) {
         super(app);
@@ -59,6 +62,7 @@ public class HeadlessRiderSubapp extends Subapp implements DS_SingleRowCfg {
         sessionListFrame.refresh();
 
         startMcpServer();
+        startAddinServer();
 
         createToolbarButton();
         createMenuItem();
@@ -82,6 +86,19 @@ public class HeadlessRiderSubapp extends Subapp implements DS_SingleRowCfg {
             log.info("MCP server started on port {}", mcpPort);
         } catch (Exception e) {
             log.error("Failed to start MCP server on port {}", mcpPort, e);
+        }
+    }
+
+    private void startAddinServer() {
+        Path staticDir = app.getWorkingDirectory().resolve(addinStaticDir);
+        Path keystorePath = app.getWorkingDirectory().resolve("data/addin_keystore.p12");
+
+        addinServer = new AddinHttpsServer(this, addinPort, staticDir, keystorePath);
+        try {
+            addinServer.start();
+            log.info("Add-in HTTPS server started on port {}", addinPort);
+        } catch (Exception e) {
+            log.error("Failed to start add-in HTTPS server on port {}", addinPort, e);
         }
     }
 
@@ -260,6 +277,39 @@ public class HeadlessRiderSubapp extends Subapp implements DS_SingleRowCfg {
         }
     }
 
+    public App getApp() {
+        return app;
+    }
+
+    public Map<String, HeadlessRiderFrame> getOpenFrames() {
+        return openFrames;
+    }
+
+    /**
+     * Send a message to an existing session by its UUID.
+     * Must be called on the SWT thread.
+     */
+    public void sendToSession(String sessionId, String message) {
+        HeadlessRiderFrame frame = openFrames.get(sessionId);
+        if (frame == null) {
+            log.warn("Session not found: {}", sessionId);
+            return;
+        }
+        app.activate(frame);
+        frame.sendExternalMessage(message);
+    }
+
+    /**
+     * Create a new session and immediately send a message.
+     * Must be called on the SWT thread.
+     */
+    public void createNewAndSend(String message) {
+        HeadlessRiderFrame frame = createNew();
+        if (frame != null) {
+            frame.sendExternalMessage(message);
+        }
+    }
+
     @Override
     public boolean canCreateNew() {
         return true;
@@ -278,6 +328,11 @@ public class HeadlessRiderSubapp extends Subapp implements DS_SingleRowCfg {
             app.removeFrame(frame);
         }
         openFrames.clear();
+
+        if (addinServer != null) {
+            addinServer.stop();
+            addinServer = null;
+        }
 
         if (mcpServer != null) {
             mcpServer.stop();

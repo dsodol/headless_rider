@@ -1,80 +1,86 @@
-/* 
- * Copyright (c) Microsoft Corporation. All rights reserved. Licensed under the MIT license.
- * See LICENSE in the project root for license information.
- */
-
- html,
- body {
-     width: 100%;
-     height: 100%;
-     margin: 0;
-     padding: 0;
- }
- 
- ul {
-     margin: 0;
-     padding: 0;
- }
- 
- .ms-welcome__header {
-    padding: 20px;
-    padding-bottom: 30px;
-    padding-top: 100px;
-    display: -webkit-flex;
-    display: flex;
-    -webkit-flex-direction: column;
-    flex-direction: column;
-    align-items: center;
- }
-
- .ms-welcome__main {
-    display: -webkit-flex;
-    display: flex;
-    -webkit-flex-direction: column;
-    flex-direction: column;
-    -webkit-flex-wrap: nowrap;
-    flex-wrap: nowrap;
-    -webkit-align-items: center;
-    align-items: center;
-    -webkit-flex: 1 0 0;
-    flex: 1 0 0;
-    padding: 10px 20px;
- }
- 
- .ms-welcome__main > h2 {
-     width: 100%;
-     text-align: center;
- }
- 
- .ms-welcome__features {
-     list-style-type: none;
-     margin-top: 20px;
- }
- 
- .ms-welcome__features.ms-List .ms-ListItem {
-     padding-bottom: 20px;
-     display: -webkit-flex;
-     display: flex;
- }
- 
- .ms-welcome__features.ms-List .ms-ListItem > .ms-Icon {
-     margin-right: 10px;
- }
- 
- .ms-welcome__action.ms-Button--hero {
-     margin-top: 30px;
- }
- 
-.ms-Button.ms-Button--hero .ms-Button-label {
-  color: #0078d7;
+html, body {
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    font-family: "Segoe UI", Tahoma, Geneva, Verdana, sans-serif;
+    font-size: 14px;
 }
 
-.ms-Button.ms-Button--hero:hover .ms-Button-label,
-.ms-Button.ms-Button--hero:focus .ms-Button-label{
-  color: #005a9e;
-  cursor: pointer;
+#app {
+    padding: 16px;
 }
 
-b {
-    font-weight: bold;
+h2 {
+    margin: 0 0 12px 0;
+    font-size: 18px;
+}
+
+.status {
+    padding: 6px 10px;
+    margin-bottom: 12px;
+    background: #f0f0f0;
+    border-radius: 4px;
+    font-size: 12px;
+    color: #555;
+}
+
+#session-section {
+    margin-bottom: 16px;
+}
+
+#session-section label {
+    display: block;
+    margin-bottom: 4px;
+}
+
+#session-select {
+    width: calc(100% - 36px);
+    padding: 6px;
+    font-size: 13px;
+}
+
+#refresh-btn {
+    width: 30px;
+    padding: 6px;
+    font-size: 14px;
+    cursor: pointer;
+    vertical-align: top;
+}
+
+#actions {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.action-btn {
+    padding: 10px 16px;
+    font-size: 14px;
+    cursor: pointer;
+    border: 1px solid #0078d7;
+    background: #0078d7;
+    color: white;
+    border-radius: 4px;
+}
+
+.action-btn:hover {
+    background: #005a9e;
+}
+
+.result {
+    margin-top: 12px;
+    padding: 8px;
+    border-radius: 4px;
+    font-size: 13px;
+}
+
+.result.success {
+    background: #e6f4ea;
+    color: #1e7e34;
+}
+
+.result.error {
+    background: #fde8e8;
+    color: #c62828;
 }
