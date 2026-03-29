@@ -203,9 +203,28 @@ public class AddinHttpsServer {
             return;
         }
 
+        String instruction = request.path("instruction").asText(null);
+        boolean send = request.path("send").asBoolean(false);
+
+        // Compose message
+        String message;
+        String chatName;
+        if (instruction != null && !instruction.isEmpty()) {
+            message = instruction + "\n\n" + selection;
+            // Chat name: instruction prefix + first words of selection
+            String selPreview = selection.length() > 40 ? selection.substring(0, 40) + "..." : selection;
+            chatName = instruction.split("[.!?]")[0].trim() + ": " + selPreview.split("\n")[0].trim();
+            if (chatName.length() > 60) chatName = chatName.substring(0, 60);
+        } else {
+            message = selection;
+            chatName = null; // derive from text
+        }
+
+        String finalMessage = message;
+        String finalChatName = chatName;
         subapp.getApp().getDisplay().asyncExec(() -> {
             try {
-                subapp.createNewWithInput(HeadlessRiderSubapp.DEFAULT_CHAT_DIR, selection);
+                subapp.createNewWithInput(HeadlessRiderSubapp.DEFAULT_CHAT_DIR, finalMessage, finalChatName, send);
             } catch (Exception e) {
                 log.error("Failed to create session from selection", e);
             }

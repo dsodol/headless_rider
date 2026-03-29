@@ -366,6 +366,17 @@ public class HeadlessRiderSubapp extends Subapp implements DS_SingleRowCfg {
      * and populate the input area with the given text (without sending).
      */
     public HeadlessRiderFrame createNewWithInput(Path directory, String inputText) {
+        return createNewWithInput(directory, inputText, null, false);
+    }
+
+    /**
+     * Create a new session without dialog.
+     * @param directory working directory
+     * @param text the text content (selection, or instruction + selection)
+     * @param chatNameOverride if non-null, use as chat name instead of deriving from text
+     * @param send if true, send immediately; if false, populate input area
+     */
+    public HeadlessRiderFrame createNewWithInput(Path directory, String text, String chatNameOverride, boolean send) {
         String dirStr = directory.toString();
         String defaultPromptName = sessionIndex != null
                 ? sessionIndex.getDefaultPrompt(dirStr) : null;
@@ -374,7 +385,7 @@ public class HeadlessRiderSubapp extends Subapp implements DS_SingleRowCfg {
             systemPromptText = promptLibrary.get(defaultPromptName);
         }
 
-        String chatName = deriveNameFromText(inputText, 6);
+        String chatName = chatNameOverride != null ? chatNameOverride : deriveNameFromText(text, 6);
         String uuid = UUID.randomUUID().toString();
         int displayNum = nextDisplayNumber++;
 
@@ -390,8 +401,12 @@ public class HeadlessRiderSubapp extends Subapp implements DS_SingleRowCfg {
         openFrames.put(uuid, frame);
         app.route(frame, PanelName.CENTER_LEFT);
 
-        if (inputText != null && !inputText.isEmpty()) {
-            frame.setInputText(inputText);
+        if (text != null && !text.isEmpty()) {
+            if (send) {
+                frame.sendExternalMessage(text);
+            } else {
+                frame.setInputText(text);
+            }
         }
 
         if (sessionIndex != null) {
@@ -401,7 +416,7 @@ public class HeadlessRiderSubapp extends Subapp implements DS_SingleRowCfg {
             sessionListFrame.refresh();
         }
 
-        log.info("Created '{}' with input (uuid={}, wd={})", chatName, uuid, directory);
+        log.info("Created '{}' (uuid={}, wd={}, send={})", chatName, uuid, directory, send);
         return frame;
     }
 

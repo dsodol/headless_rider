@@ -378,7 +378,7 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
 
     @Override
     public String getTitle() {
-        return chatName != null ? chatName : "Chat #" + displayNumber;
+        return "#" + displayNumber + " " + (chatName != null ? chatName : "Chat");
     }
 
     @Override

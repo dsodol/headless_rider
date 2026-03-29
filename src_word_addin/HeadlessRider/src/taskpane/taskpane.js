@@ -5,6 +5,7 @@ var HR_BASE = window.location.origin;
 Office.onReady(function (info) {
     if (info.host === Office.HostType.Word) {
         document.getElementById("new-from-selection-btn").onclick = newFromSelection;
+        document.getElementById("translate-selection-btn").onclick = translateSelection;
         document.getElementById("send-selection-btn").onclick = sendSelection;
         document.getElementById("send-doc-btn").onclick = sendDocument;
         document.getElementById("refresh-btn").onclick = refreshSessions;
@@ -56,10 +57,10 @@ function newFromSelection() {
     setStatus("Reading selection...");
     Word.run(function (context) {
         var selection = context.document.getSelection();
-        var ooxmlResult = selection.getOoxml();
+        selection.load("text");
         return context.sync().then(function () {
-            var ooxml = ooxmlResult.value;
-            if (!ooxml || !ooxml.trim()) {
+            var text = selection.text;
+            if (!text || !text.trim()) {
                 setResult("No text selected", true);
                 setStatus("Ready");
                 return;
@@ -68,12 +69,55 @@ function newFromSelection() {
             fetch(HR_BASE + "/api/new-from-selection", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ selection: ooxml })
+                body: JSON.stringify({ selection: text })
             })
             .then(function (r) { return r.json(); })
             .then(function (data) {
                 if (data.ok) {
                     setResult("Session created", false);
+                    refreshSessions();
+                } else {
+                    setResult("Error: " + (data.error || "unknown"), true);
+                }
+                setStatus("Ready");
+            })
+            .catch(function (err) {
+                setResult("Failed: " + err.message, true);
+                setStatus("Ready");
+            });
+        });
+    }).catch(function (err) {
+        setResult("Error: " + err.message, true);
+        setStatus("Ready");
+    });
+}
+
+function translateSelection() {
+    setStatus("Reading selection...");
+    Word.run(function (context) {
+        var selection = context.document.getSelection();
+        selection.load("text");
+        return context.sync().then(function () {
+            var text = selection.text;
+            if (!text || !text.trim()) {
+                setResult("No text selected", true);
+                setStatus("Ready");
+                return;
+            }
+            setStatus("Creating session...");
+            fetch(HR_BASE + "/api/new-from-selection", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                    selection: text,
+                    instruction: "Translate to English and Russian. Discuss nuances.",
+                    send: true
+                })
+            })
+            .then(function (r) { return r.json(); })
+            .then(function (data) {
+                if (data.ok) {
+                    setResult("Translation session created", false);
                     refreshSessions();
                 } else {
                     setResult("Error: " + (data.error || "unknown"), true);
