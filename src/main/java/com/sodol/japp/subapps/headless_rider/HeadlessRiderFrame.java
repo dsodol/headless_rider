@@ -643,6 +643,12 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
      * Called from outside (e.g. Word add-in via AddinHttpsServer) to send a message
      * into this session. Must be called on the SWT thread.
      */
+    public void setInputText(String text) {
+        if (inputArea != null) {
+            inputArea.setText(text);
+        }
+    }
+
     public void sendExternalMessage(String text) {
         sendExternalMessage(text, null, null);
     }

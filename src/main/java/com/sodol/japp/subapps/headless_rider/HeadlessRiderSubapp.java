@@ -284,6 +284,21 @@ public class HeadlessRiderSubapp extends Subapp implements DS_SingleRowCfg {
         log.info("Removed directory '{}' with {} sessions", dir, removedFiles.size());
     }
 
+    private static String deriveNameFromText(String text, int maxWords) {
+        if (text == null || text.isBlank()) return "chat";
+        // Strip XML/HTML tags
+        String clean = text.replaceAll("<[^>]+>", " ").replaceAll("\\s+", " ").trim();
+        String[] words = clean.split(" ");
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < Math.min(words.length, maxWords); i++) {
+            if (!sb.isEmpty()) sb.append(' ');
+            sb.append(words[i]);
+        }
+        String name = sb.toString().trim();
+        if (name.length() > 60) name = name.substring(0, 60);
+        return name.isEmpty() ? "chat" : name;
+    }
+
     private void deleteSessionFiles(Path chatsDir, String baseFileName) {
         // Base: timestamp_uuid.json
         // Related: _mcp.json, _cli_mcp.json, .json_sysprompt.txt
@@ -341,6 +356,52 @@ public class HeadlessRiderSubapp extends Subapp implements DS_SingleRowCfg {
         }
 
         log.info("Created '{}' (uuid={}, wd={})", dialog.getName(), uuid, dialog.getWorkingDirectory());
+        return frame;
+    }
+
+    static final Path DEFAULT_CHAT_DIR = Path.of("C:\\Users\\dsodo\\project\\2026\\headless_rider_chats\\hr_default");
+
+    /**
+     * Create a new session without dialog, under the given directory,
+     * and populate the input area with the given text (without sending).
+     */
+    public HeadlessRiderFrame createNewWithInput(Path directory, String inputText) {
+        String dirStr = directory.toString();
+        String defaultPromptName = sessionIndex != null
+                ? sessionIndex.getDefaultPrompt(dirStr) : null;
+        String systemPromptText = null;
+        if (defaultPromptName != null && promptLibrary != null) {
+            systemPromptText = promptLibrary.get(defaultPromptName);
+        }
+
+        String chatName = deriveNameFromText(inputText, 6);
+        String uuid = UUID.randomUUID().toString();
+        int displayNum = nextDisplayNumber++;
+
+        HeadlessRiderFrame frame = new HeadlessRiderFrame(this);
+        frame.setFrameUuid(uuid);
+        frame.setDisplayNumber(displayNum);
+        frame.setChatName(chatName);
+        frame.setWorkingDirectory(dirStr);
+        frame.setSystemPrompt(systemPromptText);
+        frame.setModel("opus[1m]");
+        frame.createContent();
+
+        openFrames.put(uuid, frame);
+        app.route(frame, PanelName.CENTER_LEFT);
+
+        if (inputText != null && !inputText.isEmpty()) {
+            frame.setInputText(inputText);
+        }
+
+        if (sessionIndex != null) {
+            sessionIndex.addSession(uuid, chatName, dirStr,
+                    java.time.LocalDateTime.now().format(Globals.TIMESTAMP_FORMAT),
+                    frame.getSessionFileName(), systemPromptText, null, "opus[1m]");
+            sessionListFrame.refresh();
+        }
+
+        log.info("Created '{}' with input (uuid={}, wd={})", chatName, uuid, directory);
         return frame;
     }
 

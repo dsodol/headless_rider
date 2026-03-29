@@ -4,6 +4,7 @@ var HR_BASE = window.location.origin;
 
 Office.onReady(function (info) {
     if (info.host === Office.HostType.Word) {
+        document.getElementById("new-from-selection-btn").onclick = newFromSelection;
         document.getElementById("send-selection-btn").onclick = sendSelection;
         document.getElementById("send-doc-btn").onclick = sendDocument;
         document.getElementById("refresh-btn").onclick = refreshSessions;
@@ -49,6 +50,45 @@ function refreshSessions() {
 function getSelectedSessionId() {
     var val = document.getElementById("session-select").value;
     return val || null;
+}
+
+function newFromSelection() {
+    setStatus("Reading selection...");
+    Word.run(function (context) {
+        var selection = context.document.getSelection();
+        var ooxmlResult = selection.getOoxml();
+        return context.sync().then(function () {
+            var ooxml = ooxmlResult.value;
+            if (!ooxml || !ooxml.trim()) {
+                setResult("No text selected", true);
+                setStatus("Ready");
+                return;
+            }
+            setStatus("Creating session...");
+            fetch(HR_BASE + "/api/new-from-selection", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ selection: ooxml })
+            })
+            .then(function (r) { return r.json(); })
+            .then(function (data) {
+                if (data.ok) {
+                    setResult("Session created", false);
+                    refreshSessions();
+                } else {
+                    setResult("Error: " + (data.error || "unknown"), true);
+                }
+                setStatus("Ready");
+            })
+            .catch(function (err) {
+                setResult("Failed: " + err.message, true);
+                setStatus("Ready");
+            });
+        });
+    }).catch(function (err) {
+        setResult("Error: " + err.message, true);
+        setStatus("Ready");
+    });
 }
 
 function sendSelection() {

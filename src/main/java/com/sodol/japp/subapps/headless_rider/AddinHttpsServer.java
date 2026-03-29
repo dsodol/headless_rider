@@ -71,6 +71,7 @@ public class AddinHttpsServer {
 
         server.createContext("/api/sessions", this::handleSessions);
         server.createContext("/api/send", this::handleSend);
+        server.createContext("/api/new-from-selection", this::handleNewFromSelection);
         server.createContext("/", this::handleStatic);
 
         server.start();
@@ -165,6 +166,48 @@ public class AddinHttpsServer {
                 }
             } catch (Exception e) {
                 log.error("Failed to send to session", e);
+            }
+        });
+
+        ObjectNode response = mapper.createObjectNode();
+        response.put("ok", true);
+        sendJsonResponse(exchange, 200, response);
+    }
+
+    private void handleNewFromSelection(HttpExchange exchange) throws IOException {
+        if ("OPTIONS".equals(exchange.getRequestMethod())) {
+            setCorsHeaders(exchange);
+            sendResponse(exchange, 204, "");
+            return;
+        }
+
+        if (!"POST".equals(exchange.getRequestMethod())) {
+            sendResponse(exchange, 405, "Method not allowed");
+            return;
+        }
+
+        setCorsHeaders(exchange);
+
+        String body = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
+        JsonNode request;
+        try {
+            request = mapper.readTree(body);
+        } catch (Exception e) {
+            sendResponse(exchange, 400, "Invalid JSON");
+            return;
+        }
+
+        String selection = request.path("selection").asText(null);
+        if (selection == null || selection.trim().isEmpty()) {
+            sendResponse(exchange, 400, "No selection provided");
+            return;
+        }
+
+        subapp.getApp().getDisplay().asyncExec(() -> {
+            try {
+                subapp.createNewWithInput(HeadlessRiderSubapp.DEFAULT_CHAT_DIR, selection);
+            } catch (Exception e) {
+                log.error("Failed to create session from selection", e);
             }
         });
 
