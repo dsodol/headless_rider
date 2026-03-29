@@ -13,6 +13,12 @@ import com.sodol.japp.core.cfg.DS_SingleRowCfg;
 import com.sodol.japp.core.swt.DS_SashForm;
 import com.sodol.japp.shared.ChatInputArea;
 import com.sodol.japp.webview2.DS_WebView2;
+import com.vladsch.flexmark.ext.gfm.strikethrough.StrikethroughSubscriptExtension;
+import com.vladsch.flexmark.ext.gfm.tasklist.TaskListExtension;
+import com.vladsch.flexmark.ext.tables.TablesExtension;
+import com.vladsch.flexmark.html.HtmlRenderer;
+import com.vladsch.flexmark.parser.Parser;
+import com.vladsch.flexmark.util.data.MutableDataSet;
 import org.eclipse.swt.SWT;
 import org.eclipse.swt.custom.CTabFolder;
 import org.eclipse.swt.custom.CTabItem;
@@ -45,6 +51,21 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
     private static final String[] MODELS = {"opus", "sonnet", "haiku"};
     private static final String DEFAULT_MODEL = "opus";
 
+    // Flexmark markdown parser and HTML renderer (thread-safe, reusable)
+    private static final Parser mdParser;
+    private static final HtmlRenderer mdRenderer;
+    static {
+        MutableDataSet options = new MutableDataSet();
+        options.set(Parser.EXTENSIONS, List.of(
+                TablesExtension.create(),
+                StrikethroughSubscriptExtension.create(),
+                TaskListExtension.create()
+        ));
+        options.set(HtmlRenderer.ESCAPE_HTML, true);
+        mdParser = Parser.builder(options).build();
+        mdRenderer = HtmlRenderer.builder(options).build();
+    }
+
     private static final String MESSAGES_FONT_PLACEHOLDER = "/*FONT*/";
     private static final String MESSAGES_HTML_TEMPLATE = """
             <!DOCTYPE html>
@@ -57,8 +78,22 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
                 .role-error { font-weight: bold; color: #dc2626; }
                 .role-tool { font-weight: bold; color: #1a73e8; }
                 .cost { color: #888; font-size: 0.85em; margin-top: 8px; border-top: 1px solid #eee; padding-top: 8px; }
-                .content { white-space: pre-wrap; margin-top: 4px; }
+                .content { margin-top: 4px; }
+                .content-plain { white-space: pre-wrap; margin-top: 4px; }
                 #stream { white-space: pre-wrap; }
+                /* Markdown rendered elements */
+                .content code { background: #f6f8fa; padding: 2px 6px; border-radius: 3px; font-family: "Consolas", "Monaco", monospace; font-size: 85%; }
+                .content pre { background: #f6f8fa; padding: 16px; overflow-x: auto; border-radius: 6px; line-height: 1.45; }
+                .content pre code { background: none; padding: 0; }
+                .content blockquote { border-left: 4px solid #dfe2e5; margin: 0; padding: 0 16px; color: #6a737d; }
+                .content h1, .content h2 { border-bottom: 1px solid #eaecef; padding-bottom: 0.3em; }
+                .content h1 { font-size: 1.6em; } .content h2 { font-size: 1.3em; } .content h3 { font-size: 1.1em; }
+                .content table { border-collapse: collapse; margin: 8px 0; }
+                .content th, .content td { border: 1px solid #dfe2e5; padding: 6px 13px; }
+                .content tr:nth-child(2n) { background: #f6f8fa; }
+                .content ul, .content ol { padding-left: 2em; }
+                .content p { margin: 0.5em 0; }
+                .content del { color: #6a737d; }
                 .tool-block { margin: 8px 0; border: 1px solid #e0e0e0; border-radius: 4px; background: #fafafa; }
                 .tool-header { padding: 6px 10px; cursor: pointer; color: #1a73e8; font-weight: bold; }
                 .tool-header:hover { background: #f0f0f0; }
@@ -106,6 +141,29 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
             function endStream() {
                 var s = document.getElementById('stream');
                 if (s) s.removeAttribute('id');
+            }
+            function endStreamHtml(html) {
+                var s = document.getElementById('stream');
+                if (s) {
+                    var c = s.parentElement;
+                    c.innerHTML = html;
+                    c.className = 'content';
+                    window.scrollTo(0, document.body.scrollHeight);
+                }
+            }
+            function addMsgHtml(role, roleClass, html) {
+                var d = document.createElement('div');
+                d.className = 'msg';
+                var r = document.createElement('span');
+                r.className = roleClass;
+                r.textContent = role;
+                d.appendChild(r);
+                var c = document.createElement('div');
+                c.className = 'content';
+                c.innerHTML = html;
+                d.appendChild(c);
+                document.getElementById('chat').appendChild(d);
+                window.scrollTo(0, document.body.scrollHeight);
             }
             function addCost(text) {
                 var d = document.createElement('div');
@@ -270,6 +328,7 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
     private long thinkingStartMs;
     private boolean thinkingTimerActive;
     private boolean streamActive;
+    private StringBuilder streamBuffer;
 
     // MCP config
     private SessionMcpConfig mcpConfig;
@@ -689,18 +748,26 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
     private void startAssistantStream() {
         execMessages("startStream()");
         streamActive = true;
+        streamBuffer = new StringBuilder();
     }
 
     private void appendStreamDelta(String text) {
         if (!streamActive) {
             startAssistantStream();
         }
+        streamBuffer.append(text);
         execMessages("appendDelta(" + toJs(text) + ")");
     }
 
     private void finalizeAssistantStream() {
-        execMessages("endStream()");
+        if (streamBuffer != null && !streamBuffer.isEmpty()) {
+            String html = renderMarkdown(streamBuffer.toString());
+            execMessages("endStreamHtml(" + toJs(html) + ")");
+        } else {
+            execMessages("endStream()");
+        }
         streamActive = false;
+        streamBuffer = null;
     }
 
     private void appendCostSummary(String summary) {
@@ -852,7 +919,7 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
                                     if (replayedToolUseIds.add(toolUseId)) {
                                         // Flush any accumulated text before the tool block
                                         if (!textSb.isEmpty()) {
-                                            appendUserMessage("Claude:", "role-assistant", textSb.toString());
+                                            appendAssistantHtml(renderMarkdown(textSb.toString()));
                                             textSb.setLength(0);
                                         }
                                         appendToolUse(
@@ -864,7 +931,7 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
                             }
                             // Flush remaining text
                             if (!textSb.isEmpty()) {
-                                appendUserMessage("Claude:", "role-assistant", textSb.toString());
+                                appendAssistantHtml(renderMarkdown(textSb.toString()));
                             }
                         }
                     }
@@ -929,10 +996,6 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
         }
     }
 
-    private void appendUserMessage(String role, String roleClass, String text) {
-        if (!messagesReady || messagesWebView.isDisposed()) return;
-        messagesWebView.executeScript("addMsg(" + toJs(role) + "," + toJs(roleClass) + "," + toJs(text) + ")", null);
-    }
 
     // =========================================================================
     // MCP config
@@ -1087,5 +1150,14 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
             log.error("Failed to encode string for JS", e);
             return "\"\"";
         }
+    }
+
+    private static String renderMarkdown(String markdown) {
+        var document = mdParser.parse(markdown);
+        return mdRenderer.render(document);
+    }
+
+    private void appendAssistantHtml(String html) {
+        execMessages("addMsgHtml('Claude:', 'role-assistant', " + toJs(html) + ")");
     }
 }
