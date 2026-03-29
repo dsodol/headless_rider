@@ -4,7 +4,7 @@
   <Version>1.0.0.0</Version>
   <ProviderName>DS</ProviderName>
   <DefaultLocale>en-US</DefaultLocale>
-  <DisplayName DefaultValue="HeadlessRider haha"/>
+  <DisplayName DefaultValue="HeadlessRider "/>
   <Description DefaultValue="HeadlessRider Word integration"/>
   <IconUrl DefaultValue="https://localhost:8210/assets/icon-32.png"/>
   <HighResolutionIconUrl DefaultValue="https://localhost:8210/assets/icon-64.png"/>
@@ -74,7 +74,7 @@
       <bt:ShortStrings>
         <bt:String id="GetStarted.Title" DefaultValue="Get started with your sample add-in!"/>
         <bt:String id="CommandsGroup.Label" DefaultValue="Commands Group"/>
-        <bt:String id="TaskpaneButton.Label" DefaultValue="Show Task Pane"/>
+        <bt:String id="TaskpaneButton.Label" DefaultValue="Headless Rider"/>
       </bt:ShortStrings>
       <bt:LongStrings>
         <bt:String id="GetStarted.Description" DefaultValue="Your sample add-in loaded successfully. Go to the HOME tab and click the 'Show Task Pane' button to get started."/>
