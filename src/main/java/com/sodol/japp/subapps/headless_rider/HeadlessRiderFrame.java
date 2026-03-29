@@ -72,7 +72,10 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
             <html>
             <head><style>
                 body { background: white; margin: 0; padding: 16px; /*FONT*/ }
-                .msg { margin-bottom: 16px; }
+                .msg { margin-bottom: 16px; padding: 10px 14px; border-radius: 6px; }
+                .msg-user { background: #ffffff; }
+                .msg-assistant { background: #f5f5f5; }
+                .msg-error { background: #fff5f5; }
                 .role-user { font-weight: bold; color: #333; }
                 .role-assistant { font-weight: bold; color: #6b46c1; }
                 .role-error { font-weight: bold; color: #dc2626; }
@@ -106,7 +109,7 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
             <script>
             function addMsg(role, roleClass, text) {
                 var d = document.createElement('div');
-                d.className = 'msg';
+                d.className = 'msg msg-' + roleClass.replace('role-', '');
                 var r = document.createElement('span');
                 r.className = roleClass;
                 r.textContent = role;
@@ -120,7 +123,7 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
             }
             function startStream() {
                 var d = document.createElement('div');
-                d.className = 'msg';
+                d.className = 'msg msg-assistant';
                 var r = document.createElement('span');
                 r.className = 'role-assistant';
                 r.textContent = 'Claude:';
@@ -153,7 +156,7 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
             }
             function addMsgHtml(role, roleClass, html) {
                 var d = document.createElement('div');
-                d.className = 'msg';
+                d.className = 'msg msg-' + roleClass.replace('role-', '');
                 var r = document.createElement('span');
                 r.className = roleClass;
                 r.textContent = role;
