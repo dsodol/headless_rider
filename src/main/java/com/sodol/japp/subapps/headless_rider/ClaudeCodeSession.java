@@ -136,6 +136,10 @@ public class ClaudeCodeSession {
      * @param callbacks callbacks for streaming events
      */
     public void send(String prompt, String model, boolean toolsEnabled, String mcpConfigPath, String systemPrompt, Callbacks callbacks) {
+        send(prompt, model, toolsEnabled, mcpConfigPath, systemPrompt, false, callbacks);
+    }
+
+    public void send(String prompt, String model, boolean toolsEnabled, String mcpConfigPath, String systemPrompt, boolean skipUserLine, Callbacks callbacks) {
         if (busy) {
             callbacks.onError("Session is busy");
             return;
@@ -143,8 +147,10 @@ public class ClaudeCodeSession {
 
         busy = true;
 
-        // Append user prompt to session file
-        appendToSessionFile("{\"role\":\"user\",\"text\":" + escapeJson(prompt) + "}");
+        // Append user prompt to session file (unless caller already wrote it)
+        if (!skipUserLine) {
+            appendToSessionFile("{\"role\":\"user\",\"text\":" + escapeJson(prompt) + "}");
+        }
 
         List<String> command = buildCommand(model, toolsEnabled, mcpConfigPath, systemPrompt);
         log.info("Executing: {}", String.join(" ", command));
@@ -364,7 +370,7 @@ public class ClaudeCodeSession {
         }
     }
 
-    private void appendToSessionFile(String line) {
+    void appendToSessionFile(String line) {
         try {
             Files.writeString(sessionFile, line + "\n", StandardCharsets.UTF_8,
                     StandardOpenOption.CREATE, StandardOpenOption.APPEND);

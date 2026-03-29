@@ -81,6 +81,9 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
                 .role-error { font-weight: bold; color: #dc2626; }
                 .role-tool { font-weight: bold; color: #1a73e8; }
                 .cost { color: #888; font-size: 0.85em; margin-top: 8px; border-top: 1px solid #eee; padding-top: 8px; }
+                .msg-header { cursor: pointer; user-select: none; }
+                .msg-header:hover { opacity: 0.8; }
+                .msg-toggle { display: inline; font-size: 0.8em; margin-right: 4px; }
                 .content { margin-top: 4px; }
                 .content-plain { white-space: pre-wrap; margin-top: 4px; }
                 #stream { white-space: pre-wrap; }
@@ -107,34 +110,57 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
             </style></head>
             <body><div id="chat"></div>
             <script>
-            function addMsg(role, roleClass, text) {
+            function _toggleMsg(header) {
+                var c = header.nextElementSibling;
+                var t = header.querySelector('.msg-toggle');
+                if (c.style.display === 'none') {
+                    c.style.display = '';
+                    t.textContent = '\\u25bc ';
+                } else {
+                    c.style.display = 'none';
+                    t.textContent = '\\u25b6 ';
+                }
+            }
+            function _mkMsg(role, roleClass, collapsed) {
                 var d = document.createElement('div');
                 d.className = 'msg msg-' + roleClass.replace('role-', '');
+                var h = document.createElement('div');
+                h.className = 'msg-header';
+                h.onclick = function() { _toggleMsg(this); };
+                var t = document.createElement('span');
+                t.className = 'msg-toggle';
+                t.textContent = collapsed ? '\\u25b6 ' : '\\u25bc ';
+                h.appendChild(t);
                 var r = document.createElement('span');
                 r.className = roleClass;
                 r.textContent = role;
-                d.appendChild(r);
+                h.appendChild(r);
+                d.appendChild(h);
                 var c = document.createElement('div');
                 c.className = 'content';
-                c.textContent = text;
+                if (collapsed) c.style.display = 'none';
                 d.appendChild(c);
-                document.getElementById('chat').appendChild(d);
+                return {root: d, content: c};
+            }
+            function addMsg(role, roleClass, text, collapsed) {
+                var m = _mkMsg(role, roleClass, !!collapsed);
+                m.content.textContent = text;
+                document.getElementById('chat').appendChild(m.root);
+                window.scrollTo(0, document.body.scrollHeight);
+            }
+            function addMsgHtml(role, roleClass, html, collapsed) {
+                var m = _mkMsg(role, roleClass, !!collapsed);
+                m.content.innerHTML = html;
+                document.getElementById('chat').appendChild(m.root);
                 window.scrollTo(0, document.body.scrollHeight);
             }
             function startStream() {
-                var d = document.createElement('div');
-                d.className = 'msg msg-assistant';
-                var r = document.createElement('span');
-                r.className = 'role-assistant';
-                r.textContent = 'Claude:';
-                d.appendChild(r);
-                var c = document.createElement('div');
-                c.className = 'content';
+                var m = _mkMsg('Claude:', 'role-assistant', false);
                 var s = document.createElement('span');
                 s.id = 'stream';
-                c.appendChild(s);
-                d.appendChild(c);
-                document.getElementById('chat').appendChild(d);
+                m.content.style.whiteSpace = 'pre-wrap';
+                m.content.appendChild(s);
+                document.getElementById('chat').appendChild(m.root);
                 window.scrollTo(0, document.body.scrollHeight);
             }
             function appendDelta(text) {
@@ -150,23 +176,9 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
                 if (s) {
                     var c = s.parentElement;
                     c.innerHTML = html;
-                    c.className = 'content';
+                    c.style.whiteSpace = '';
                     window.scrollTo(0, document.body.scrollHeight);
                 }
-            }
-            function addMsgHtml(role, roleClass, html) {
-                var d = document.createElement('div');
-                d.className = 'msg msg-' + roleClass.replace('role-', '');
-                var r = document.createElement('span');
-                r.className = roleClass;
-                r.textContent = role;
-                d.appendChild(r);
-                var c = document.createElement('div');
-                c.className = 'content';
-                c.innerHTML = html;
-                d.appendChild(c);
-                document.getElementById('chat').appendChild(d);
-                window.scrollTo(0, document.body.scrollHeight);
             }
             function addCost(text) {
                 var d = document.createElement('div');
@@ -320,7 +332,7 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
     private List<String> storedLines;
     private DS_WebView2 messagesWebView;
     private DS_WebView2 rawWebView;
-    private ChatInputArea inputArea;
+    private ChatInputAreaWithAttachments inputArea;
     private DS_SashForm sashForm;
     private Label statusLabel;
     private Button stopButton;
@@ -476,7 +488,9 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
                     }
                     // Auto-send initial prompt for new sessions
                     if (isNewSession && initialPrompt != null && !initialPrompt.isEmpty()) {
-                        sendMessage(initialPrompt);
+                        appendUserMessage(initialPrompt);
+                        appendSessionLine("{\"role\":\"user\",\"text\":" + toJs(initialPrompt) + "}");
+                        sendPrompt(initialPrompt);
                     }
                 });
             }
@@ -555,7 +569,7 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
         populateDirList();
 
         // Input area
-        inputArea = new ChatInputArea(sashForm, SWT.NONE, getApp());
+        inputArea = new ChatInputAreaWithAttachments(sashForm, SWT.NONE, getApp());
         inputArea.setSendListener(this::sendMessage);
 
         sashForm.setWeights(new int[]{sashWeightTop, sashWeightBottom});
@@ -589,9 +603,35 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
 
     private void sendMessage() {
         String text = inputArea.getText();
-        if (text == null || text.trim().isEmpty()) return;
+        List<Path> files = inputArea.getAttachedFiles();
+        if ((text == null || text.trim().isEmpty()) && files.isEmpty()) return;
         inputArea.clearAndFocus();
-        sendMessage(text);
+
+        // Build combined prompt: files first, then typed text
+        StringBuilder prompt = new StringBuilder();
+        for (Path file : files) {
+            try {
+                String content = Files.readString(file, StandardCharsets.UTF_8);
+                String fileName = file.getFileName().toString();
+                String label = "Add file: " + fileName;
+                appendUserMessage(content, label, true);
+                appendSessionLine("{\"role\":\"user\",\"text\":" + toJs(content)
+                        + ",\"msgType\":\"file\",\"label\":" + toJs(label) + "}");
+                if (!prompt.isEmpty()) prompt.append("\n\n");
+                prompt.append("File: ").append(fileName).append("\n\n").append(content);
+            } catch (IOException e) {
+                log.error("Failed to read file: {}", file, e);
+                appendError("Failed to read file: " + file.getFileName());
+            }
+        }
+        if (text != null && !text.trim().isEmpty()) {
+            appendUserMessage(text);
+            appendSessionLine("{\"role\":\"user\",\"text\":" + toJs(text) + "}");
+            if (!prompt.isEmpty()) prompt.append("\n\n");
+            prompt.append(text);
+        }
+        if (prompt.isEmpty()) return;
+        sendPrompt(prompt.toString());
     }
 
     /**
@@ -599,20 +639,31 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
      * into this session. Must be called on the SWT thread.
      */
     public void sendExternalMessage(String text) {
-        sendMessage(text);
+        sendExternalMessage(text, null, null);
     }
 
-    private void sendMessage(String text) {
+    public void sendExternalMessage(String text, String msgType, String label) {
+        if (msgType != null && label != null) {
+            appendUserMessage(text, label, true);
+            appendSessionLine("{\"role\":\"user\",\"text\":" + toJs(text)
+                    + ",\"msgType\":" + toJs(msgType) + ",\"label\":" + toJs(label) + "}");
+        } else {
+            appendUserMessage(text);
+            appendSessionLine("{\"role\":\"user\",\"text\":" + toJs(text) + "}");
+        }
+        sendPrompt(text);
+    }
+
+    private void sendPrompt(String prompt) {
         startThinking();
 
-        appendUserMessage(text);
-        appendRawLine("{\"type\":\"input\",\"prompt\":" + toJs(text) + "}", true);
+        appendRawLine("{\"type\":\"input\",\"prompt\":" + toJs(prompt) + "}", true);
         startAssistantStream();
 
         renderedToolUseIds.clear();
 
         String mcpPath = mcpCliConfigFile != null ? mcpCliConfigFile.toString() : null;
-        session.send(text, model, mcpPath != null, mcpPath, systemPrompt, new ClaudeCodeSession.Callbacks() {
+        session.send(prompt, model, mcpPath != null, mcpPath, systemPrompt, true, new ClaudeCodeSession.Callbacks() {
             @Override
             public void onRawLine(String line) {
                 getDisplay().asyncExec(() -> appendRawLine(line, false));
@@ -746,6 +797,10 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
 
     private void appendUserMessage(String text) {
         execMessages("addMsg('You:', 'role-user', " + toJs(text) + ")");
+    }
+
+    private void appendUserMessage(String text, String label, boolean collapsed) {
+        execMessages("addMsg(" + toJs(label) + ", 'role-user', " + toJs(text) + ", " + collapsed + ")");
     }
 
     private void startAssistantStream() {
@@ -902,7 +957,13 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
                 // User prompt (synthetic line with "role" and "text")
                 if (node.has("role") && "user".equals(node.path("role").asText())
                         && node.has("text")) {
-                    appendUserMessage(node.path("text").asText(""));
+                    String msgType = node.path("msgType").asText(null);
+                    String label = node.path("label").asText(null);
+                    if (msgType != null && label != null) {
+                        appendUserMessage(node.path("text").asText(""), label, true);
+                    } else {
+                        appendUserMessage(node.path("text").asText(""));
+                    }
                     continue;
                 }
 
@@ -1162,5 +1223,11 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
 
     private void appendAssistantHtml(String html) {
         execMessages("addMsgHtml('Claude:', 'role-assistant', " + toJs(html) + ")");
+    }
+
+    private void appendSessionLine(String line) {
+        if (session != null) {
+            session.appendToSessionFile(line);
+        }
     }
 }
