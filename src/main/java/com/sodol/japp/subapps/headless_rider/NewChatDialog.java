@@ -153,7 +153,7 @@ public class NewChatDialog {
         GridData modelData = new GridData(SWT.FILL, SWT.CENTER, true, false);
         modelData.horizontalSpan = 2;
         modelCombo.setLayoutData(modelData);
-        String[] models = {"opus", "sonnet", "haiku"};
+        String[] models = {"opus[1m]", "sonnet[1m]", "opus", "sonnet", "haiku"};
         for (String m : models) modelCombo.add(m);
         modelCombo.select(0); // opus default
 

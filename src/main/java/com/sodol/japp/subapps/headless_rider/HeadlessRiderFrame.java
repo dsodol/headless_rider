@@ -48,8 +48,8 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
     private static final Logger log = LoggerFactory.getLogger(MethodHandles.lookup().lookupClass());
     private static final ObjectMapper mapper = new ObjectMapper();
 
-    private static final String[] MODELS = {"opus", "sonnet", "haiku"};
-    private static final String DEFAULT_MODEL = "opus";
+    private static final String[] MODELS = {"opus[1m]", "sonnet[1m]", "opus", "sonnet", "haiku"};
+    private static final String DEFAULT_MODEL = "opus[1m]";
 
     // Flexmark markdown parser and HTML renderer (thread-safe, reusable)
     private static final Parser mdParser;
@@ -74,7 +74,7 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
                 body { background: white; margin: 0; padding: 16px; /*FONT*/ }
                 .msg { margin-bottom: 16px; padding: 10px 14px; border-radius: 6px; }
                 .msg-user { background: #ffffff; }
-                .msg-assistant { background: #f5f5f5; }
+                .msg-assistant { background: #fafafa; }
                 .msg-error { background: #fff5f5; }
                 .role-user { font-weight: bold; color: #333; }
                 .role-assistant { font-weight: bold; color: #6b46c1; }
@@ -344,6 +344,11 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
     private boolean thinkingTimerActive;
     private boolean streamActive;
     private StringBuilder streamBuffer;
+
+    // Token stats
+    private long totalContextTokens;
+    private long totalOutputTokens;
+    private long contextWindow;
 
     // MCP config
     private SessionMcpConfig mcpConfig;
@@ -716,11 +721,7 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
             public void onResult(JsonNode result) {
                 getDisplay().asyncExec(() -> {
                     stopThinking();
-                    long durationMs = result.path("duration_ms").asLong(0);
-                    int turns = result.path("num_turns").asInt(0);
-                    String summary = String.format("%.1fs | %d turn%s", durationMs / 1000.0, turns, turns == 1 ? "" : "s");
-                    appendCostSummary(summary);
-                    setStatus(String.format("Ready | Last: %s", summary));
+                    updateTokenStats(result);
                 });
             }
 
@@ -1019,10 +1020,7 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
                         }
                     }
                     case "result" -> {
-                        long durationMs = node.path("duration_ms").asLong(0);
-                        int turns = node.path("num_turns").asInt(0);
-                        String summary = String.format("%.1fs | %d turn%s", durationMs / 1000.0, turns, turns == 1 ? "" : "s");
-                        appendCostSummary(summary);
+                        updateTokenStats(node);
                     }
                     // stream_event — skip (text was captured in assistant message)
                 }
@@ -1214,6 +1212,55 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
             log.error("Failed to encode string for JS", e);
             return "\"\"";
         }
+    }
+
+    private void updateTokenStats(JsonNode result) {
+        long durationMs = result.path("duration_ms").asLong(0);
+        int turns = result.path("num_turns").asInt(0);
+
+        // Per-turn token stats from usage
+        JsonNode usage = result.path("usage");
+        long inputTokens = usage.path("input_tokens").asLong(0);
+        long cacheCreation = usage.path("cache_creation_input_tokens").asLong(0);
+        long cacheRead = usage.path("cache_read_input_tokens").asLong(0);
+        long outputTokens = usage.path("output_tokens").asLong(0);
+        long turnContext = inputTokens + cacheCreation + cacheRead;
+
+
+        // Context window from modelUsage
+        JsonNode modelUsage = result.path("modelUsage");
+        if (modelUsage.isObject()) {
+            var fields = modelUsage.fields();
+            if (fields.hasNext()) {
+                JsonNode mu = fields.next().getValue();
+                long cw = mu.path("contextWindow").asLong(0);
+                if (cw > 0) contextWindow = cw;
+            }
+        }
+
+        // Update cumulative
+        totalContextTokens = turnContext;
+        totalOutputTokens += outputTokens;
+
+        // Format cost summary for chat
+        String pct = contextWindow > 0
+                ? String.format("%.1f%%", turnContext * 100.0 / contextWindow) : "?%";
+        String summary = String.format("%.1fs | %d turn%s | %s out | %s ctx (%s)",
+                durationMs / 1000.0, turns, turns == 1 ? "" : "s",
+                fmtTokens(outputTokens), fmtTokens(turnContext), pct);
+        appendCostSummary(summary);
+
+        // Format status bar
+        String ctxLabel = contextWindow > 0
+                ? String.format("%s / %s (%s)", fmtTokens(turnContext), fmtTokens(contextWindow), pct)
+                : fmtTokens(turnContext);
+        setStatus(String.format("Ready | %s", ctxLabel));
+    }
+
+    private static String fmtTokens(long tokens) {
+        if (tokens >= 1_000_000) return String.format("%.1fM", tokens / 1_000_000.0);
+        if (tokens >= 1_000) return String.format("%.1fK", tokens / 1_000.0);
+        return String.valueOf(tokens);
     }
 
     private static String renderMarkdown(String markdown) {
