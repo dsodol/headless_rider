@@ -39,6 +39,7 @@ public class HeadlessRiderSubapp extends Subapp implements DS_SingleRowCfg {
 
     private ToolbarButton toolbarButton;
     private MenuItem menuItem;
+    private MenuItem removeDirMenuItem;
     private SessionIndex sessionIndex;
     private SessionListFrame sessionListFrame;
     private McpServerBackend mcpServer;
@@ -162,6 +163,140 @@ public class HeadlessRiderSubapp extends Subapp implements DS_SingleRowCfg {
         menuItem = new MenuItem(newMenu, SWT.PUSH);
         menuItem.setText("&Chat");
         menuItem.addListener(SWT.Selection, e -> createNew());
+
+        Menu fileMenu = app.getMenu().getFileMenu();
+        removeDirMenuItem = new MenuItem(fileMenu, SWT.PUSH);
+        removeDirMenuItem.setText("Remove Directory from Chat DB...");
+        removeDirMenuItem.addListener(SWT.Selection, e -> showRemoveDirectoryDialog());
+    }
+
+    private void showRemoveDirectoryDialog() {
+        if (sessionIndex == null) return;
+
+        java.util.Set<String> dirs = sessionIndex.getKnownDirectories();
+        if (dirs.isEmpty()) {
+            org.eclipse.swt.widgets.MessageBox empty = new org.eclipse.swt.widgets.MessageBox(
+                    app.getShell(), SWT.ICON_INFORMATION | SWT.OK);
+            empty.setText("Remove Directory");
+            empty.setMessage("No directories in chat database.");
+            empty.open();
+            return;
+        }
+
+        // Directory chooser dialog
+        org.eclipse.swt.widgets.Shell dlg = new org.eclipse.swt.widgets.Shell(
+                app.getShell(), SWT.DIALOG_TRIM | SWT.APPLICATION_MODAL | SWT.RESIZE);
+        dlg.setText("Remove Directory from Chat DB");
+        dlg.setLayout(new org.eclipse.swt.layout.GridLayout(1, false));
+
+        org.eclipse.swt.widgets.Label label = new org.eclipse.swt.widgets.Label(dlg, SWT.NONE);
+        label.setText("Select directory to remove:");
+
+        org.eclipse.swt.widgets.List listWidget = new org.eclipse.swt.widgets.List(
+                dlg, SWT.BORDER | SWT.SINGLE | SWT.V_SCROLL);
+        listWidget.setLayoutData(new org.eclipse.swt.layout.GridData(
+                SWT.FILL, SWT.FILL, true, true));
+
+        java.util.List<String> dirList = new ArrayList<>(dirs);
+        for (String dir : dirList) {
+            int count = sessionIndex.countSessionsForDirectory(dir);
+            listWidget.add(dir + "  (" + count + " session" + (count == 1 ? "" : "s") + ")");
+        }
+
+        org.eclipse.swt.widgets.Composite buttonBar = new org.eclipse.swt.widgets.Composite(dlg, SWT.NONE);
+        buttonBar.setLayout(new org.eclipse.swt.layout.GridLayout(2, true));
+        buttonBar.setLayoutData(new org.eclipse.swt.layout.GridData(SWT.RIGHT, SWT.CENTER, false, false));
+
+        org.eclipse.swt.widgets.Button okBtn = new org.eclipse.swt.widgets.Button(buttonBar, SWT.PUSH);
+        okBtn.setText("Remove");
+        okBtn.setLayoutData(new org.eclipse.swt.layout.GridData(SWT.FILL, SWT.CENTER, true, false));
+
+        org.eclipse.swt.widgets.Button cancelBtn = new org.eclipse.swt.widgets.Button(buttonBar, SWT.PUSH);
+        cancelBtn.setText("Cancel");
+        cancelBtn.setLayoutData(new org.eclipse.swt.layout.GridData(SWT.FILL, SWT.CENTER, true, false));
+        cancelBtn.addListener(SWT.Selection, ev -> dlg.dispose());
+
+        final String[] selectedDir = {null};
+        okBtn.addListener(SWT.Selection, ev -> {
+            int sel = listWidget.getSelectionIndex();
+            if (sel >= 0 && sel < dirList.size()) {
+                selectedDir[0] = dirList.get(sel);
+            }
+            dlg.dispose();
+        });
+
+        dlg.setDefaultButton(okBtn);
+        dlg.pack();
+        dlg.setMinimumSize(400, 300);
+        if (dlg.getSize().x < 400) dlg.setSize(400, dlg.getSize().y);
+        if (dlg.getSize().y < 300) dlg.setSize(dlg.getSize().x, 300);
+
+        var parentBounds = app.getShell().getBounds();
+        var dlgSize = dlg.getSize();
+        dlg.setLocation(
+                parentBounds.x + (parentBounds.width - dlgSize.x) / 2,
+                parentBounds.y + (parentBounds.height - dlgSize.y) / 2);
+
+        dlg.open();
+        org.eclipse.swt.widgets.Display display = dlg.getDisplay();
+        while (!dlg.isDisposed()) {
+            if (!display.readAndDispatch()) display.sleep();
+        }
+
+        if (selectedDir[0] == null) return;
+        String dir = selectedDir[0];
+
+        // First confirmation
+        int sessionCount = sessionIndex.countSessionsForDirectory(dir);
+        org.eclipse.swt.widgets.MessageBox confirm1 = new org.eclipse.swt.widgets.MessageBox(
+                app.getShell(), SWT.ICON_WARNING | SWT.YES | SWT.NO);
+        confirm1.setText("Confirm Removal");
+        confirm1.setMessage("Remove directory '" + dir + "' and " + sessionCount
+                + " session" + (sessionCount == 1 ? "" : "s")
+                + "?\n\nSession files will be deleted from disk.");
+        if (confirm1.open() != SWT.YES) return;
+
+        // Second confirmation
+        org.eclipse.swt.widgets.MessageBox confirm2 = new org.eclipse.swt.widgets.MessageBox(
+                app.getShell(), SWT.ICON_WARNING | SWT.YES | SWT.NO);
+        confirm2.setText("Final Confirmation");
+        confirm2.setMessage("This cannot be undone. Are you sure?");
+        if (confirm2.open() != SWT.YES) return;
+
+        // Close open frames for this directory
+        for (HeadlessRiderFrame frame : new ArrayList<>(openFrames.values())) {
+            if (dir.equals(frame.getWorkingDirectory())) {
+                app.removeFrame(frame);
+                openFrames.remove(frame.getFrameUuid());
+            }
+        }
+
+        // Remove from index, get file names
+        java.util.List<String> removedFiles = sessionIndex.removeDirectory(dir);
+
+        // Delete session files from disk
+        Path chatsDir = app.getWorkingDirectory().resolve(CHATS_DIR);
+        for (String fileName : removedFiles) {
+            deleteSessionFiles(chatsDir, fileName);
+        }
+
+        sessionListFrame.refresh();
+        log.info("Removed directory '{}' with {} sessions", dir, removedFiles.size());
+    }
+
+    private void deleteSessionFiles(Path chatsDir, String baseFileName) {
+        // Base: timestamp_uuid.json
+        // Related: _mcp.json, _cli_mcp.json, .json_sysprompt.txt
+        String baseName = baseFileName.replaceFirst("\\.json$", "");
+        String[] suffixes = {".json", "_mcp.json", "_cli_mcp.json", ".json_sysprompt.txt"};
+        for (String suffix : suffixes) {
+            Path file = chatsDir.resolve(baseName + suffix);
+            try {
+                java.nio.file.Files.deleteIfExists(file);
+            } catch (Exception e) {
+                log.warn("Failed to delete session file: {}", file, e);
+            }
+        }
     }
 
     public HeadlessRiderFrame createNew() {
@@ -349,6 +484,11 @@ public class HeadlessRiderSubapp extends Subapp implements DS_SingleRowCfg {
         if (menuItem != null && !menuItem.isDisposed()) {
             menuItem.dispose();
             menuItem = null;
+        }
+
+        if (removeDirMenuItem != null && !removeDirMenuItem.isDisposed()) {
+            removeDirMenuItem.dispose();
+            removeDirMenuItem = null;
         }
 
         saveCfg();

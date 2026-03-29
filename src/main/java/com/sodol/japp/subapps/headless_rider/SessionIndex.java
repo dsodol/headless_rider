@@ -215,6 +215,33 @@ public class SessionIndex {
         save();
     }
 
+    /**
+     * Remove a directory and all its sessions from the index.
+     * @return file names of removed sessions (for disk deletion)
+     */
+    public List<String> removeDirectory(String dir) {
+        List<String> removedFiles = new ArrayList<>();
+        sessions.removeIf(e -> {
+            if (dir.equals(e.workingDirectory)) {
+                if (e.fileName != null) removedFiles.add(e.fileName);
+                return true;
+            }
+            return false;
+        });
+        nextSessionNumbers.remove(dir);
+        defaultPrompts.remove(dir);
+        save();
+        return removedFiles;
+    }
+
+    public int countSessionsForDirectory(String dir) {
+        int count = 0;
+        for (SessionEntry e : sessions) {
+            if (dir.equals(e.workingDirectory)) count++;
+        }
+        return count;
+    }
+
     public void rebuildFromFiles() {
         sessions.clear();
         nextSessionNumbers.clear();
