@@ -1,0 +1,12 @@
+package com.sodol.japp.subapps.headless_rider;
+
+/**
+ * Per-project (directory) settings for HeadlessRider chat sessions.
+ */
+public class ProjectEntry {
+    public String path;
+    public int nextSessionNumber = 1;
+    public String defaultPromptName;
+    public String defaultModel;
+    public String projectInstructions;
+}

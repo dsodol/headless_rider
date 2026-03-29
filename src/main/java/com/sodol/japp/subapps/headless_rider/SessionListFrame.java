@@ -7,8 +7,6 @@ import com.sodol.japp.core.FontDataCfg;
 import com.sodol.japp.core.Global_UI_Utils;
 import org.eclipse.swt.graphics.Font;
 import org.eclipse.swt.graphics.FontData;
-import org.eclipse.swt.graphics.GC;
-import org.eclipse.swt.graphics.Point;
 import org.eclipse.swt.layout.FillLayout;
 import org.eclipse.swt.widgets.Menu;
 import org.eclipse.swt.widgets.MenuItem;
@@ -153,8 +151,7 @@ public class SessionListFrame extends SingletonFrame {
                         int sel = listWidget.getSelectionIndex();
                         if (sel == 0) {
                             // "(none)" selected — remove default
-                            subapp.getSessionIndex().getDefaultPrompts().remove(capturedDir);
-                            subapp.getSessionIndex().save();
+                            subapp.getSessionIndex().clearDefaultPrompt(capturedDir);
                         } else if (sel > 0) {
                             subapp.getSessionIndex().setDefaultPrompt(capturedDir, names.get(sel - 1));
                         }
@@ -245,87 +242,94 @@ public class SessionListFrame extends SingletonFrame {
 
         List<SessionIndex.SessionEntry> sessions = index.getSessions();
 
-        // Group by working directory, preserving insertion order
+        // Group sessions by working directory
         Map<String, List<SessionIndex.SessionEntry>> byDir = new LinkedHashMap<>();
-
-        // Include all known directories (even empty ones)
         for (String dir : index.getKnownDirectories()) {
             byDir.put(dir, new ArrayList<>());
         }
-
         for (SessionIndex.SessionEntry entry : sessions) {
             byDir.computeIfAbsent(entry.workingDirectory, k -> new ArrayList<>()).add(entry);
         }
 
-        for (var dirEntry : byDir.entrySet()) {
-            TreeItem dirItem = new TreeItem(tree, SWT.NONE);
-            dirItem.setText(dirEntry.getKey());
-            dirItem.setFont(boldFont);
-            dirItem.setData("dir", dirEntry.getKey());
+        // Build hierarchical tree from path segments
+        List<String> dirs = new ArrayList<>(byDir.keySet());
+        if (dirs.isEmpty()) return;
 
-            for (SessionIndex.SessionEntry session : dirEntry.getValue()) {
-                TreeItem sessionItem = new TreeItem(dirItem, SWT.NONE);
+        // Find common prefix
+        String sep = dirs.get(0).contains("/") ? "/" : "\\";
+        String[][] splitDirs = new String[dirs.size()][];
+        for (int i = 0; i < dirs.size(); i++) {
+            splitDirs[i] = dirs.get(i).split("[/\\\\]");
+        }
 
-                String dateTime = session.createdAt;
-                if (dateTime.length() > 16) {
-                    dateTime = dateTime.substring(0, 16);
+        int commonLen = splitDirs[0].length;
+        for (int i = 1; i < splitDirs.length; i++) {
+            commonLen = Math.min(commonLen, splitDirs[i].length);
+            for (int j = 0; j < commonLen; j++) {
+                if (!splitDirs[0][j].equals(splitDirs[i][j])) {
+                    commonLen = j;
+                    break;
                 }
+            }
+        }
+        // Keep at least some common prefix visible as root
+        if (commonLen > 0) commonLen--; // show one level above divergence
 
+        // Root label: the common prefix
+        String rootLabel = String.join(sep, java.util.Arrays.copyOf(splitDirs[0], commonLen + 1));
+
+        TreeItem rootItem = new TreeItem(tree, SWT.NONE);
+        rootItem.setText(rootLabel);
+
+        // Build subtree for each project directory
+        for (int i = 0; i < dirs.size(); i++) {
+            String dir = dirs.get(i);
+            String[] segments = splitDirs[i];
+
+            // Find/create path from commonLen+1 to the end
+            TreeItem parent = rootItem;
+            for (int j = commonLen + 1; j < segments.length; j++) {
+                parent = findOrCreateChild(parent, segments[j]);
+            }
+
+            // This is the project node
+            parent.setFont(boldFont);
+            parent.setData("dir", dir);
+
+            // Add sessions
+            for (SessionIndex.SessionEntry session : byDir.get(dir)) {
+                TreeItem sessionItem = new TreeItem(parent, SWT.NONE);
+                String dateTime = session.createdAt;
+                if (dateTime.length() > 16) dateTime = dateTime.substring(0, 16);
                 sessionItem.setText("#" + session.sessionNumber + "  " + session.chatName + "    " + dateTime);
                 sessionItem.setData("sessionId", session.sessionId);
             }
 
-            dirItem.setExpanded(true);
+            parent.setExpanded(true);
         }
 
-        updateDirectoryLabels();
+        rootItem.setExpanded(true);
+        expandAll(rootItem);
+    }
+
+    private TreeItem findOrCreateChild(TreeItem parent, String name) {
+        for (TreeItem child : parent.getItems()) {
+            if (name.equals(child.getText())) return child;
+        }
+        TreeItem child = new TreeItem(parent, SWT.NONE);
+        child.setText(name);
+        return child;
+    }
+
+    private void expandAll(TreeItem item) {
+        item.setExpanded(true);
+        for (TreeItem child : item.getItems()) {
+            expandAll(child);
+        }
     }
 
     private void updateDirectoryLabels() {
-        if (tree == null || tree.isDisposed()) return;
-
-        int availableWidth = tree.getClientArea().width;
-        if (availableWidth <= 0) return;
-
-        // Account for tree indent/margin (~20px for expand icon + padding)
-        availableWidth -= 20;
-
-        GC gc = new GC(tree);
-        gc.setFont(boldFont);
-
-        for (TreeItem dirItem : tree.getItems()) {
-            if (dirItem.isDisposed()) continue;
-            String fullPath = (String) dirItem.getData("dir");
-            if (fullPath == null) continue;
-
-            dirItem.setData("tooltip", fullPath);
-
-            Point extent = gc.textExtent(fullPath);
-            if (extent.x <= availableWidth) {
-                dirItem.setText(fullPath);
-            } else {
-                // Truncate from the left until it fits
-                String prefix = "...";
-                int prefixWidth = gc.textExtent(prefix).x;
-                String truncated = fullPath;
-                for (int i = 1; i < fullPath.length(); i++) {
-                    truncated = fullPath.substring(i);
-                    if (gc.textExtent(truncated).x + prefixWidth <= availableWidth) {
-                        // Try to break at a path separator
-                        int sep = truncated.indexOf('\\');
-                        if (sep < 0) sep = truncated.indexOf('/');
-                        if (sep >= 0 && sep < truncated.length() - 1) {
-                            truncated = truncated.substring(sep + 1);
-                        }
-                        truncated = prefix + truncated;
-                        break;
-                    }
-                }
-                dirItem.setText(truncated);
-            }
-        }
-
-        gc.dispose();
+        // No-op: hierarchical tree uses short segment names, no truncation needed
     }
 
     @Override

@@ -13,9 +13,8 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
-import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Map;
 import java.util.Set;
 
 public class SessionIndex {
@@ -26,8 +25,7 @@ public class SessionIndex {
     private final Path chatsDir;
     private final Path indexFile;
     private final List<SessionEntry> sessions = new ArrayList<>();
-    private final Map<String, Integer> nextSessionNumbers = new HashMap<>();
-    private final Map<String, String> defaultPrompts = new HashMap<>();
+    private final List<ProjectEntry> projects = new ArrayList<>();
 
     public SessionIndex(Path chatsDir) {
         this.chatsDir = chatsDir;
@@ -50,29 +48,62 @@ public class SessionIndex {
         return sessions;
     }
 
-    /**
-     * Get all known working directories, including those with no remaining sessions.
-     */
-    public Set<String> getKnownDirectories() {
-        return nextSessionNumbers.keySet();
+    public List<ProjectEntry> getProjects() {
+        return projects;
     }
 
-    public Map<String, String> getDefaultPrompts() {
-        return defaultPrompts;
+    // =========================================================================
+    // Project access
+    // =========================================================================
+
+    public ProjectEntry getProject(String dir) {
+        for (ProjectEntry p : projects) {
+            if (dir.equals(p.path)) return p;
+        }
+        return null;
+    }
+
+    public ProjectEntry getOrCreateProject(String dir) {
+        ProjectEntry p = getProject(dir);
+        if (p == null) {
+            p = new ProjectEntry();
+            p.path = dir;
+            projects.add(p);
+        }
+        return p;
+    }
+
+    // =========================================================================
+    // Backward-compatible API (delegates to ProjectEntry)
+    // =========================================================================
+
+    public Set<String> getKnownDirectories() {
+        Set<String> dirs = new LinkedHashSet<>();
+        for (ProjectEntry p : projects) dirs.add(p.path);
+        return dirs;
     }
 
     public String getDefaultPrompt(String workingDirectory) {
-        return defaultPrompts.get(workingDirectory);
+        ProjectEntry p = getProject(workingDirectory);
+        return p != null ? p.defaultPromptName : null;
     }
 
     public void setDefaultPrompt(String workingDirectory, String promptName) {
-        defaultPrompts.put(workingDirectory, promptName);
+        getOrCreateProject(workingDirectory).defaultPromptName = promptName;
         save();
     }
 
+    public void clearDefaultPrompt(String workingDirectory) {
+        ProjectEntry p = getProject(workingDirectory);
+        if (p != null) {
+            p.defaultPromptName = null;
+            save();
+        }
+    }
+
     public void addDirectory(String dir) {
-        if (!nextSessionNumbers.containsKey(dir)) {
-            nextSessionNumbers.put(dir, 1);
+        if (getProject(dir) == null) {
+            getOrCreateProject(dir);
             save();
         }
     }
@@ -86,6 +117,10 @@ public class SessionIndex {
         return null;
     }
 
+    // =========================================================================
+    // Load / Save
+    // =========================================================================
+
     public void load() {
         if (!Files.exists(indexFile)) {
             log.info("No index file found, rebuilding from session files");
@@ -98,9 +133,9 @@ public class SessionIndex {
             JsonNode root = mapper.readTree(json);
 
             sessions.clear();
-            nextSessionNumbers.clear();
-            defaultPrompts.clear();
+            projects.clear();
 
+            // Load sessions
             JsonNode sessionsNode = root.path("sessions");
             if (sessionsNode.isArray()) {
                 for (JsonNode node : sessionsNode) {
@@ -118,25 +153,44 @@ public class SessionIndex {
                 }
             }
 
-            JsonNode numbersNode = root.path("nextSessionNumbers");
-            if (numbersNode.isObject()) {
-                var it = numbersNode.fields();
-                while (it.hasNext()) {
-                    var field = it.next();
-                    nextSessionNumbers.put(field.getKey(), field.getValue().asInt(1));
+            // New format: projects array
+            JsonNode projectsNode = root.path("projects");
+            if (projectsNode.isArray()) {
+                for (JsonNode node : projectsNode) {
+                    ProjectEntry p = new ProjectEntry();
+                    p.path = node.path("path").asText("");
+                    p.nextSessionNumber = node.path("nextSessionNumber").asInt(1);
+                    p.defaultPromptName = node.path("defaultPromptName").asText(null);
+                    p.defaultModel = node.path("defaultModel").asText(null);
+                    p.projectInstructions = node.path("projectInstructions").asText(null);
+                    projects.add(p);
                 }
-            }
+                log.info("Loaded session index: {} sessions, {} projects", sessions.size(), projects.size());
+            } else {
+                // Old format: migrate from nextSessionNumbers + defaultPrompts
+                log.info("Migrating old index format to projects");
+                JsonNode numbersNode = root.path("nextSessionNumbers");
+                JsonNode promptsNode = root.path("defaultPrompts");
 
-            JsonNode promptsNode = root.path("defaultPrompts");
-            if (promptsNode.isObject()) {
-                var it = promptsNode.fields();
-                while (it.hasNext()) {
-                    var field = it.next();
-                    defaultPrompts.put(field.getKey(), field.getValue().asText(""));
+                if (numbersNode.isObject()) {
+                    var it = numbersNode.fields();
+                    while (it.hasNext()) {
+                        var field = it.next();
+                        ProjectEntry p = getOrCreateProject(field.getKey());
+                        p.nextSessionNumber = field.getValue().asInt(1);
+                    }
                 }
+                if (promptsNode.isObject()) {
+                    var it = promptsNode.fields();
+                    while (it.hasNext()) {
+                        var field = it.next();
+                        getOrCreateProject(field.getKey()).defaultPromptName = field.getValue().asText(null);
+                    }
+                }
+                // Save in new format
+                save();
+                log.info("Migrated session index: {} sessions, {} projects", sessions.size(), projects.size());
             }
-
-            log.info("Loaded session index: {} sessions", sessions.size());
         } catch (Exception e) {
             log.error("Failed to load session index, rebuilding", e);
             rebuildFromFiles();
@@ -158,37 +212,37 @@ public class SessionIndex {
                 node.put("workingDirectory", entry.workingDirectory);
                 node.put("createdAt", entry.createdAt);
                 node.put("fileName", entry.fileName);
-                if (entry.systemPrompt != null) {
-                    node.put("systemPrompt", entry.systemPrompt);
-                }
-                if (entry.initialPrompt != null) {
-                    node.put("initialPrompt", entry.initialPrompt);
-                }
-                if (entry.model != null) {
-                    node.put("model", entry.model);
-                }
+                if (entry.systemPrompt != null) node.put("systemPrompt", entry.systemPrompt);
+                if (entry.initialPrompt != null) node.put("initialPrompt", entry.initialPrompt);
+                if (entry.model != null) node.put("model", entry.model);
             }
 
-            ObjectNode numbersNode = root.putObject("nextSessionNumbers");
-            for (var e : nextSessionNumbers.entrySet()) {
-                numbersNode.put(e.getKey(), e.getValue());
-            }
-
-            ObjectNode promptsNode = root.putObject("defaultPrompts");
-            for (var e : defaultPrompts.entrySet()) {
-                promptsNode.put(e.getKey(), e.getValue());
+            ArrayNode projectsArray = root.putArray("projects");
+            for (ProjectEntry p : projects) {
+                ObjectNode node = projectsArray.addObject();
+                node.put("path", p.path);
+                node.put("nextSessionNumber", p.nextSessionNumber);
+                if (p.defaultPromptName != null) node.put("defaultPromptName", p.defaultPromptName);
+                if (p.defaultModel != null) node.put("defaultModel", p.defaultModel);
+                if (p.projectInstructions != null) node.put("projectInstructions", p.projectInstructions);
             }
 
             String json = mapper.writerWithDefaultPrettyPrinter().writeValueAsString(root);
             Files.writeString(indexFile, json, StandardCharsets.UTF_8);
 
-            log.debug("Saved session index: {} sessions", sessions.size());
+            log.debug("Saved session index: {} sessions, {} projects", sessions.size(), projects.size());
         } catch (Exception e) {
             log.error("Failed to save session index", e);
         }
     }
 
-    public SessionEntry addSession(String sessionId, String chatName, String workingDirectory, String createdAt, String fileName, String systemPrompt, String initialPrompt, String model) {
+    // =========================================================================
+    // Session management
+    // =========================================================================
+
+    public SessionEntry addSession(String sessionId, String chatName, String workingDirectory,
+                                   String createdAt, String fileName, String systemPrompt,
+                                   String initialPrompt, String model) {
         SessionEntry entry = new SessionEntry();
         entry.sessionId = sessionId;
         entry.chatName = chatName;
@@ -199,14 +253,14 @@ public class SessionIndex {
         entry.initialPrompt = initialPrompt;
         entry.model = model;
 
-        int num = nextSessionNumbers.getOrDefault(workingDirectory, 1);
-        entry.sessionNumber = num;
-        nextSessionNumbers.put(workingDirectory, num + 1);
+        ProjectEntry project = getOrCreateProject(workingDirectory);
+        entry.sessionNumber = project.nextSessionNumber;
+        project.nextSessionNumber++;
 
         sessions.add(entry);
         save();
 
-        log.info("Added session #{} '{}' (uuid={}) for {}", num, chatName, sessionId, workingDirectory);
+        log.info("Added session #{} '{}' (uuid={}) for {}", entry.sessionNumber, chatName, sessionId, workingDirectory);
         return entry;
     }
 
@@ -215,10 +269,6 @@ public class SessionIndex {
         save();
     }
 
-    /**
-     * Remove a directory and all its sessions from the index.
-     * @return file names of removed sessions (for disk deletion)
-     */
     public List<String> removeDirectory(String dir) {
         List<String> removedFiles = new ArrayList<>();
         sessions.removeIf(e -> {
@@ -228,8 +278,7 @@ public class SessionIndex {
             }
             return false;
         });
-        nextSessionNumbers.remove(dir);
-        defaultPrompts.remove(dir);
+        projects.removeIf(p -> dir.equals(p.path));
         save();
         return removedFiles;
     }
@@ -242,9 +291,13 @@ public class SessionIndex {
         return count;
     }
 
+    // =========================================================================
+    // Rebuild from files
+    // =========================================================================
+
     public void rebuildFromFiles() {
         sessions.clear();
-        nextSessionNumbers.clear();
+        projects.clear();
 
         if (!Files.isDirectory(chatsDir)) {
             log.info("Chats directory does not exist, nothing to rebuild");
@@ -255,6 +308,8 @@ public class SessionIndex {
             stream
                 .filter(p -> p.getFileName().toString().endsWith(".json"))
                 .filter(p -> !p.getFileName().toString().equals("index.json"))
+                .filter(p -> !p.getFileName().toString().endsWith("_mcp.json"))
+                .filter(p -> !p.getFileName().toString().endsWith("_cli_mcp.json"))
                 .sorted()
                 .forEach(this::importSessionFile);
         } catch (IOException e) {
@@ -262,7 +317,7 @@ public class SessionIndex {
         }
 
         save();
-        log.info("Rebuilt session index: {} sessions", sessions.size());
+        log.info("Rebuilt session index: {} sessions, {} projects", sessions.size(), projects.size());
     }
 
     private void importSessionFile(Path file) {
@@ -291,9 +346,9 @@ public class SessionIndex {
             entry.initialPrompt = initialPrompt;
             entry.model = model;
 
-            int num = nextSessionNumbers.getOrDefault(workingDirectory, 1);
-            entry.sessionNumber = num;
-            nextSessionNumbers.put(workingDirectory, num + 1);
+            ProjectEntry project = getOrCreateProject(workingDirectory);
+            entry.sessionNumber = project.nextSessionNumber;
+            project.nextSessionNumber++;
 
             sessions.add(entry);
         } catch (Exception e) {
