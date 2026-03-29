@@ -4,6 +4,12 @@ The src for this project is in `src/`. DO NOT READ JAPP SRC WITHOUT GOOD REASON.
 
 DO NOT RUN APPS WITHOUT MY PERMISSION.
 
+## 1. Allowed directories
+
+You are allowed to explore the project dir and japp dir.
+Note mcp tools configured to allow these directories.
+Do not use "Search" or whatever default tools you have if there is MCP tool for this purpose.
+
 
 ## 2. Shortcuts
 
