@@ -30,6 +30,7 @@
 
     <target name="run" depends="compile">
         <fail unless="mainclass" message="run requires -Dmainclass=fully.qualified.ClassName"/>
+        <property name="runargs" value=""/>
         <java classname="${mainclass}" fork="true" failonerror="true">
             <classpath>
                 <path refid="classpath"/>
