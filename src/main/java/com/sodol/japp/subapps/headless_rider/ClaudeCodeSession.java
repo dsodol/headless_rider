@@ -130,16 +130,17 @@ public class ClaudeCodeSession {
      *
      * @param prompt   the user message
      * @param model    model alias: "opus", "sonnet", "haiku"
+     * @param permissionMode one of "default", "acceptEdits", "plan", "bypassPermissions"; null/"default" omits the flag
      * @param toolsEnabled true for full tools, false for chat-only
      * @param mcpConfigPath path to MCP config JSON (used when toolsEnabled), or null
      * @param systemPrompt system prompt text, or null/empty for no system prompt
      * @param callbacks callbacks for streaming events
      */
-    public void send(String prompt, String model, boolean toolsEnabled, String mcpConfigPath, String systemPrompt, Callbacks callbacks) {
-        send(prompt, model, toolsEnabled, mcpConfigPath, systemPrompt, false, callbacks);
+    public void send(String prompt, String model, String permissionMode, boolean toolsEnabled, String mcpConfigPath, String systemPrompt, Callbacks callbacks) {
+        send(prompt, model, permissionMode, toolsEnabled, mcpConfigPath, systemPrompt, false, callbacks);
     }
 
-    public void send(String prompt, String model, boolean toolsEnabled, String mcpConfigPath, String systemPrompt, boolean skipUserLine, Callbacks callbacks) {
+    public void send(String prompt, String model, String permissionMode, boolean toolsEnabled, String mcpConfigPath, String systemPrompt, boolean skipUserLine, Callbacks callbacks) {
         if (busy) {
             callbacks.onError("Session is busy");
             return;
@@ -152,7 +153,7 @@ public class ClaudeCodeSession {
             appendToSessionFile("{\"role\":\"user\",\"text\":" + escapeJson(prompt) + "}");
         }
 
-        List<String> command = buildCommand(model, toolsEnabled, mcpConfigPath, systemPrompt);
+        List<String> command = buildCommand(model, permissionMode, toolsEnabled, mcpConfigPath, systemPrompt);
         log.info("Executing: {}", String.join(" ", command));
 
         // Emit the command as a synthetic raw line (for Raw tab and session file)
@@ -201,7 +202,7 @@ public class ClaudeCodeSession {
         }
     }
 
-    private List<String> buildCommand(String model, boolean toolsEnabled, String mcpConfigPath, String systemPrompt) {
+    private List<String> buildCommand(String model, String permissionMode, boolean toolsEnabled, String mcpConfigPath, String systemPrompt) {
         List<String> cmd = new ArrayList<>();
         cmd.add("claude");
         cmd.add("--print");
@@ -214,6 +215,11 @@ public class ClaudeCodeSession {
         if (model != null && !model.isEmpty()) {
             cmd.add("--model");
             cmd.add(model);
+        }
+
+        if (permissionMode != null && !permissionMode.isEmpty() && !"default".equals(permissionMode)) {
+            cmd.add("--permission-mode");
+            cmd.add(permissionMode);
         }
 
         if (firstSend) {

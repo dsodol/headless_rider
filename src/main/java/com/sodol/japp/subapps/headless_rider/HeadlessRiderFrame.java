@@ -51,6 +51,9 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
     private static final String[] MODELS = {"opus[1m]", "sonnet[1m]", "opus", "sonnet", "haiku"};
     private static final String DEFAULT_MODEL = "opus[1m]";
 
+    private static final String[] PERMISSION_MODES = {"default", "acceptEdits", "plan", "bypassPermissions"};
+    private static final String DEFAULT_PERMISSION_MODE = "default";
+
     // Flexmark markdown parser and HTML renderer (thread-safe, reusable)
     private static final Parser mdParser;
     private static final HtmlRenderer mdRenderer;
@@ -110,6 +113,13 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
             </style></head>
             <body><div id="chat"></div>
             <script>
+            var _stickyThreshold = 24;
+            function _atBottom() {
+                return (window.innerHeight + window.scrollY) >= (document.body.scrollHeight - _stickyThreshold);
+            }
+            function _maybeScroll(stick) {
+                if (stick) window.scrollTo(0, document.body.scrollHeight);
+            }
             function _toggleMsg(header) {
                 var c = header.nextElementSibling;
                 var t = header.querySelector('.msg-toggle');
@@ -143,29 +153,36 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
                 return {root: d, content: c};
             }
             function addMsg(role, roleClass, text, collapsed) {
+                var stick = _atBottom();
                 var m = _mkMsg(role, roleClass, !!collapsed);
                 m.content.textContent = text;
                 document.getElementById('chat').appendChild(m.root);
-                window.scrollTo(0, document.body.scrollHeight);
+                _maybeScroll(stick);
             }
             function addMsgHtml(role, roleClass, html, collapsed) {
+                var stick = _atBottom();
                 var m = _mkMsg(role, roleClass, !!collapsed);
                 m.content.innerHTML = html;
                 document.getElementById('chat').appendChild(m.root);
-                window.scrollTo(0, document.body.scrollHeight);
+                _maybeScroll(stick);
             }
             function startStream() {
+                var stick = _atBottom();
                 var m = _mkMsg('Claude:', 'role-assistant', false);
                 var s = document.createElement('span');
                 s.id = 'stream';
                 m.content.style.whiteSpace = 'pre-wrap';
                 m.content.appendChild(s);
                 document.getElementById('chat').appendChild(m.root);
-                window.scrollTo(0, document.body.scrollHeight);
+                _maybeScroll(stick);
             }
             function appendDelta(text) {
                 var s = document.getElementById('stream');
-                if (s) { s.textContent += text; window.scrollTo(0, document.body.scrollHeight); }
+                if (s) {
+                    var stick = _atBottom();
+                    s.textContent += text;
+                    _maybeScroll(stick);
+                }
             }
             function endStream() {
                 var s = document.getElementById('stream');
@@ -174,10 +191,11 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
             function endStreamHtml(html) {
                 var s = document.getElementById('stream');
                 if (s) {
+                    var stick = _atBottom();
                     var c = s.parentElement;
                     c.innerHTML = html;
                     c.style.whiteSpace = '';
-                    window.scrollTo(0, document.body.scrollHeight);
+                    _maybeScroll(stick);
                 }
             }
             function addCost(text) {
@@ -256,8 +274,9 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
                 try { body.textContent = 'Input: ' + JSON.stringify(JSON.parse(inputJson), null, 2); }
                 catch(e) { body.textContent = 'Input: ' + inputJson; }
                 d.appendChild(body);
+                var stick = _atBottom();
                 document.getElementById('chat').appendChild(d);
-                window.scrollTo(0, document.body.scrollHeight);
+                _maybeScroll(stick);
             }
             function addToolResult(toolUseId, resultText, isError) {
                 var block = document.getElementById('tool-' + toolUseId);
@@ -272,11 +291,12 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
                 }
             }
             function addTaskStatus(text) {
+                var stick = _atBottom();
                 var d = document.createElement('div');
                 d.className = 'task-status';
                 d.textContent = text;
                 document.getElementById('chat').appendChild(d);
-                window.scrollTo(0, document.body.scrollHeight);
+                _maybeScroll(stick);
             }
             </script>
             </body>
@@ -296,7 +316,15 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
             </style></head>
             <body><div id="raw"></div>
             <script>
+            var _stickyThreshold = 24;
+            function _atBottom() {
+                return (window.innerHeight + window.scrollY) >= (document.body.scrollHeight - _stickyThreshold);
+            }
+            function _maybeScroll(stick) {
+                if (stick) window.scrollTo(0, document.body.scrollHeight);
+            }
             function addRaw(json, isInput) {
+                var stick = _atBottom();
                 var d = document.createElement('div');
                 d.className = 'line ' + (isInput ? 'line-input' : 'line-output');
                 var pre = document.createElement('pre');
@@ -307,7 +335,7 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
                 }
                 d.appendChild(pre);
                 document.getElementById('raw').appendChild(d);
-                window.scrollTo(0, document.body.scrollHeight);
+                _maybeScroll(stick);
             }
             </script>
             </body>
@@ -326,6 +354,7 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
     private String systemPrompt;
     private String initialPrompt;
     private String model = DEFAULT_MODEL;
+    private String permissionMode = DEFAULT_PERMISSION_MODE;
     private boolean isNewSession;
     private ClaudeCodeSession session;
     private Path sessionFile;
@@ -375,6 +404,8 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
     public void setInitialPrompt(String initialPrompt) { this.initialPrompt = initialPrompt; }
     public String getModel() { return model; }
     public void setModel(String model) { this.model = model; }
+    public String getPermissionMode() { return permissionMode; }
+    public void setPermissionMode(String permissionMode) { this.permissionMode = permissionMode; }
 
     @Override
     public String getTitle() {
@@ -418,6 +449,10 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
                     if (headerModel != null) {
                         model = headerModel;
                     }
+                    String headerPm = header.path("permissionMode").asText(null);
+                    if (headerPm != null) {
+                        permissionMode = headerPm;
+                    }
                 }
             } catch (IOException e) {
                 log.error("Failed to read session file: {}", sessionFile, e);
@@ -451,7 +486,7 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
 
         // Toolbar
         Composite toolbar = new Composite(this, SWT.BORDER);
-        toolbar.setLayout(new GridLayout(2, false));
+        toolbar.setLayout(new GridLayout(3, false));
         toolbar.setLayoutData(new GridData(SWT.FILL, SWT.TOP, true, false));
 
         Label wdLabel = new Label(toolbar, SWT.NONE);
@@ -465,6 +500,15 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
         else { modelCombo.add(model); modelCombo.select(modelCombo.getItemCount() - 1); }
         modelCombo.addListener(SWT.Selection, e -> {
             model = modelCombo.getText();
+        });
+
+        Combo permissionModeCombo = new Combo(toolbar, SWT.DROP_DOWN | SWT.READ_ONLY);
+        for (String pm : PERMISSION_MODES) permissionModeCombo.add(pm);
+        int pmIdx = java.util.Arrays.asList(PERMISSION_MODES).indexOf(permissionMode);
+        if (pmIdx >= 0) permissionModeCombo.select(pmIdx);
+        else { permissionModeCombo.add(permissionMode); permissionModeCombo.select(permissionModeCombo.getItemCount() - 1); }
+        permissionModeCombo.addListener(SWT.Selection, e -> {
+            permissionMode = permissionModeCombo.getText();
         });
 
         // Main sash: tabs on top, input on bottom
@@ -674,7 +718,7 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
         renderedToolUseIds.clear();
 
         String mcpPath = mcpCliConfigFile != null ? mcpCliConfigFile.toString() : null;
-        session.send(prompt, model, mcpPath != null, mcpPath, systemPrompt, true, new ClaudeCodeSession.Callbacks() {
+        session.send(prompt, model, permissionMode, mcpPath != null, mcpPath, systemPrompt, true, new ClaudeCodeSession.Callbacks() {
             @Override
             public void onRawLine(String line) {
                 getDisplay().asyncExec(() -> appendRawLine(line, false));
@@ -934,6 +978,9 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
             }
             if (model != null) {
                 headerNode.put("model", model);
+            }
+            if (permissionMode != null) {
+                headerNode.put("permissionMode", permissionMode);
             }
             String header = mapper.writeValueAsString(headerNode);
             Files.writeString(file, header + "\n", StandardCharsets.UTF_8);

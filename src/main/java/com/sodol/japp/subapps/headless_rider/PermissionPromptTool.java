@@ -191,6 +191,14 @@ public class PermissionPromptTool extends McpTool {
 
             shell.setDefaultButton(okButton);
             shell.pack();
+            // Clamp to 85% of monitor client area so question lists with long options don't overflow the screen.
+            var monitorCa = (display.getActiveShell() != null
+                    ? display.getActiveShell().getMonitor()
+                    : display.getPrimaryMonitor()).getClientArea();
+            int maxW = (int)(monitorCa.width * 0.85);
+            int maxH = (int)(monitorCa.height * 0.85);
+            var packedSize = shell.getSize();
+            shell.setSize(Math.min(packedSize.x, maxW), Math.min(packedSize.y, maxH));
             shell.setMinimumSize(450, 200);
             if (shell.getSize().x < 450) shell.setSize(450, shell.getSize().y);
 
@@ -242,6 +250,7 @@ public class PermissionPromptTool extends McpTool {
             Text inputText = new Text(shell, SWT.BORDER | SWT.MULTI | SWT.READ_ONLY | SWT.V_SCROLL | SWT.WRAP);
             GridData inputData = new GridData(SWT.FILL, SWT.FILL, true, true);
             inputData.heightHint = 120;
+            inputData.widthHint = 600;
             inputText.setLayoutData(inputData);
             try {
                 inputText.setText(JSON.writerWithDefaultPrettyPrinter().writeValueAsString(input));
@@ -272,6 +281,14 @@ public class PermissionPromptTool extends McpTool {
 
             shell.setDefaultButton(allowBtn);
             shell.pack();
+            // Clamp to 85% of monitor client area so giant tool inputs (e.g. ExitPlanMode) don't overflow the screen.
+            var monitorCa = (display.getActiveShell() != null
+                    ? display.getActiveShell().getMonitor()
+                    : display.getPrimaryMonitor()).getClientArea();
+            int maxW = (int)(monitorCa.width * 0.85);
+            int maxH = (int)(monitorCa.height * 0.85);
+            var packedSize = shell.getSize();
+            shell.setSize(Math.min(packedSize.x, maxW), Math.min(packedSize.y, maxH));
             shell.setMinimumSize(400, 250);
             if (shell.getSize().x < 400) shell.setSize(400, shell.getSize().y);
 
