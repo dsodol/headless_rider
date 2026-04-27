@@ -235,6 +235,8 @@ public class ClaudeCodeSession {
                 cmd.add("--mcp-config");
                 cmd.add(mcpConfigPath);
             }
+            cmd.add("--allowed-tools");
+            cmd.add("mcp__hr-mcp__*");
         } else {
             cmd.add("--allowed-tools");
             cmd.add("");
