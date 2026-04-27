@@ -394,7 +394,10 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
     public int getDisplayNumber() { return displayNumber; }
     public void setDisplayNumber(int displayNumber) { this.displayNumber = displayNumber; }
     public String getChatName() { return chatName; }
-    public void setChatName(String chatName) { this.chatName = chatName; }
+    public void setChatName(String chatName) {
+        this.chatName = chatName;
+        updateTabText();
+    }
     public String getWorkingDirectory() { return workingDirectory; }
     public void setWorkingDirectory(String workingDirectory) { this.workingDirectory = workingDirectory; }
     public String getSessionFileName() { return sessionFile != null ? sessionFile.getFileName().toString() : null; }

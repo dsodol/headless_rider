@@ -269,6 +269,14 @@ public class SessionIndex {
         save();
     }
 
+    public boolean renameSession(String sessionId, String newName) {
+        SessionEntry entry = findBySessionId(sessionId);
+        if (entry == null) return false;
+        entry.chatName = newName;
+        save();
+        return true;
+    }
+
     public List<String> removeDirectory(String dir) {
         List<String> removedFiles = new ArrayList<>();
         sessions.removeIf(e -> {

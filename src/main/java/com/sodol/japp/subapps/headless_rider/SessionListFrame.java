@@ -98,6 +98,16 @@ public class SessionListFrame extends SingletonFrame {
             String sessionId = item != null ? (String) item.getData("sessionId") : null;
             String dir = item != null ? (String) item.getData("dir") : null;
 
+            // "Rename..." — only on session items
+            if (sessionId != null) {
+                MenuItem renameItem = new MenuItem(menu, SWT.PUSH);
+                renameItem.setText("Rename...");
+                String currentName = item.getData("chatName") != null
+                        ? (String) item.getData("chatName") : "";
+                String capturedSessionId = sessionId;
+                renameItem.addListener(SWT.Selection, ev -> openRenameDialog(capturedSessionId, currentName));
+            }
+
             // "Remove" — only on session items
             if (sessionId != null) {
                 MenuItem removeItem = new MenuItem(menu, SWT.PUSH);
@@ -303,6 +313,7 @@ public class SessionListFrame extends SingletonFrame {
                 if (dateTime.length() > 16) dateTime = dateTime.substring(0, 16);
                 sessionItem.setText("#" + session.sessionNumber + "  " + session.chatName + "    " + dateTime);
                 sessionItem.setData("sessionId", session.sessionId);
+                sessionItem.setData("chatName", session.chatName);
             }
 
             parent.setExpanded(true);
@@ -330,6 +341,41 @@ public class SessionListFrame extends SingletonFrame {
 
     private void updateDirectoryLabels() {
         // No-op: hierarchical tree uses short segment names, no truncation needed
+    }
+
+    private void openRenameDialog(String sessionId, String currentName) {
+        org.eclipse.swt.widgets.Shell dlg = new org.eclipse.swt.widgets.Shell(
+                tree.getShell(), SWT.DIALOG_TRIM | SWT.APPLICATION_MODAL);
+        dlg.setText("Rename Chat");
+        dlg.setLayout(new org.eclipse.swt.layout.GridLayout(1, false));
+
+        org.eclipse.swt.widgets.Text textWidget = new org.eclipse.swt.widgets.Text(
+                dlg, SWT.BORDER | SWT.SINGLE);
+        textWidget.setText(currentName != null ? currentName : "");
+        textWidget.selectAll();
+        textWidget.setLayoutData(new org.eclipse.swt.layout.GridData(
+                SWT.FILL, SWT.CENTER, true, false));
+
+        org.eclipse.swt.widgets.Button okBtn = new org.eclipse.swt.widgets.Button(dlg, SWT.PUSH);
+        okBtn.setText("OK");
+        okBtn.setLayoutData(new org.eclipse.swt.layout.GridData(SWT.RIGHT, SWT.CENTER, false, false));
+        okBtn.addListener(SWT.Selection, ev -> {
+            String newName = textWidget.getText().trim();
+            if (!newName.isEmpty()) {
+                subapp.renameSession(sessionId, newName);
+            }
+            dlg.dispose();
+        });
+        dlg.setDefaultButton(okBtn);
+        dlg.pack();
+        dlg.setMinimumSize(300, 100);
+        if (dlg.getSize().x < 300) dlg.setSize(300, dlg.getSize().y);
+        var parentBounds = tree.getShell().getBounds();
+        var dlgSize = dlg.getSize();
+        dlg.setLocation(
+                parentBounds.x + (parentBounds.width - dlgSize.x) / 2,
+                parentBounds.y + (parentBounds.height - dlgSize.y) / 2);
+        dlg.open();
     }
 
     @Override

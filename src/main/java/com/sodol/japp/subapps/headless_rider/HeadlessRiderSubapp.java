@@ -1,5 +1,6 @@
 package com.sodol.japp.subapps.headless_rider;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.sodol.dscw.mcp.generic.McpBackendSettingsCfg;
 import com.sodol.dscw.mcp.generic.McpContext;
@@ -16,6 +17,8 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.lang.invoke.MethodHandles;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -25,6 +28,7 @@ import java.util.UUID;
 
 public class HeadlessRiderSubapp extends Subapp implements DS_SingleRowCfg {
     private static final Logger log = LoggerFactory.getLogger(MethodHandles.lookup().lookupClass());
+    private static final ObjectMapper MAPPER = new ObjectMapper();
 
     private final Map<String, HeadlessRiderFrame> openFrames = new HashMap<>();
     private int nextDisplayNumber = 1;
@@ -418,6 +422,43 @@ public class HeadlessRiderSubapp extends Subapp implements DS_SingleRowCfg {
 
         log.info("Created '{}' (uuid={}, wd={}, send={})", chatName, uuid, directory, send);
         return frame;
+    }
+
+    public void renameSession(String sessionId, String newName) {
+        if (newName == null || newName.isBlank()) return;
+
+        boolean indexUpdated = sessionIndex != null
+                && sessionIndex.renameSession(sessionId, newName);
+
+        SessionIndex.SessionEntry entry = sessionIndex != null
+                ? sessionIndex.findBySessionId(sessionId) : null;
+        if (entry != null && entry.fileName != null) {
+            Path file = app.getWorkingDirectory().resolve(CHATS_DIR).resolve(entry.fileName);
+            rewriteSessionHeaderName(file, newName);
+        }
+
+        HeadlessRiderFrame open = openFrames.get(sessionId);
+        if (open != null) {
+            open.setChatName(newName);
+        }
+
+        if (indexUpdated && sessionListFrame != null) {
+            sessionListFrame.refresh();
+        }
+    }
+
+    private void rewriteSessionHeaderName(Path file, String newName) {
+        try {
+            if (!Files.exists(file)) return;
+            java.util.List<String> lines = Files.readAllLines(file, StandardCharsets.UTF_8);
+            if (lines.isEmpty()) return;
+            ObjectNode header = (ObjectNode) MAPPER.readTree(lines.get(0));
+            header.put("chatName", newName);
+            lines.set(0, header.toString());
+            Files.writeString(file, String.join("\n", lines) + "\n", StandardCharsets.UTF_8);
+        } catch (Exception e) {
+            log.error("Failed to rewrite session header: {}", file, e);
+        }
     }
 
     public void openSession(String sessionId) {
