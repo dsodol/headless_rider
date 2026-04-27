@@ -1,0 +1,31 @@
+HeadlessRider launcher
+========================================
+
+INI file: C:\Users\dsodo\project\2026\headless_rider\HeadlessRider.ini
+  Found, reading...
+  jdk  = (empty)
+  args = --enable-native-access=ALL-UNNAMED -cp "C:\Users\dsodo\project\2026\headless_rider\lib\*;C:\Users\dsodo\project\2026\headless_rider\out" com.sodol.headless_rider.apps.HeadlessRider --wd "C:\Users\dsodo\project\2026\headless_rider"
+
+Final argv (9 args):
+  [0] C:\Users\dsodo\project\2026\headless_rider\HeadlessRider.exe
+  [1] -Dlauncher.exe=C:\Users\dsodo\project\2026\headless_rider\HeadlessRider.exe
+  [2] -Dlauncher.cmdline=C:\Users\dsodo\project\2026\headless_rider\HeadlessRider.exe --enable-native-access=ALL-UNNAMED -cp C:\Users\dsodo\project\2026\headless_rider\lib\*;C:\Users\dsodo\project\2026\headless_rider\out com.sodol.headless_rider.apps.HeadlessRider --wd C:\Users\dsodo\project\2026\headless_rider
+  [3] --enable-native-access=ALL-UNNAMED
+  [4] -cp
+  [5] C:\Users\dsodo\project\2026\headless_rider\lib\*;C:\Users\dsodo\project\2026\headless_rider\out
+  [6] com.sodol.headless_rider.apps.HeadlessRider
+  [7] --wd
+  [8] C:\Users\dsodo\project\2026\headless_rider
+
+LoadJLI: Starting search for jli.dll
+
+Step 1: INI jdk path
+  (not specified in .ini file)
+
+Step 2: Searching PATH for java.exe
+  Found java.exe at: C:\Program Files\Java\jdk-25\bin
+  Looking for: C:\Program Files\Java\jdk-25\bin\jli.dll
+  File exists, loading...
+  SUCCESS: Loaded from PATH
+Calling JLI_Launch (isJavaw=1)...
+JLI_Launch returned: 1
