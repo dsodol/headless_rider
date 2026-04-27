@@ -1084,6 +1084,40 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
 
         messagesWebView.executeScript("window.scrollTo(0, document.body.scrollHeight)", null);
         freeStoredLinesIfDone();
+        logSessionTokenCount();
+    }
+
+    /**
+     * Sanity-check the chat's reported "ctx" reading after a session load by
+     * asking Anthropic's count_tokens what the conversation content actually
+     * contains. Runs on a background thread; log-only, no UI side-effects.
+     * Difference vs. the chat's later "ctx" reading reveals CC's hidden prefix
+     * (system prompt + tool catalog).
+     */
+    private void logSessionTokenCount() {
+        if (sessionFile == null) return;
+        Path captured = sessionFile;
+        Thread t = new Thread(() -> {
+            try {
+                String apiKey = com.sodol.dscw.cli_util_apps.SessionTokenCounter.loadApiKey();
+                if (apiKey == null) {
+                    log.info("Session token count: skipped (no ~/.japp/.claude_api_key)");
+                    return;
+                }
+                var r = com.sodol.dscw.cli_util_apps.SessionTokenCounter.count(captured, apiKey, null);
+                if (!r.isSuccess()) {
+                    log.warn("Session token count failed: {}", r.error());
+                    return;
+                }
+                log.info("Session token count [{}]: total={} sys={} user={} assistant={} msgs={}",
+                        r.chatName(), r.totalTokens(), r.systemPromptTokens(),
+                        r.userTokens(), r.assistantTokens(), r.messageCount());
+            } catch (Throwable ex) {
+                log.warn("Session token count threw: {}", ex.getMessage(), ex);
+            }
+        }, "session-token-count");
+        t.setDaemon(true);
+        t.start();
     }
 
     private void replayStoredRawLines() {
@@ -1271,11 +1305,22 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
         long durationMs = result.path("duration_ms").asLong(0);
         int turns = result.path("num_turns").asInt(0);
 
-        // Per-turn token stats from usage
+        // Per-turn token stats. The top-level usage block sums across all
+        // iterations of a single CC invocation � so cache_read_input_tokens
+        // there is N x the real prompt size when N tool turns happened.
+        // The per-iteration usage entries each carry the real prompt size, so
+        // we read the latest iteration to get the actual context-window usage.
+        // Output tokens are still summed at top-level (correct for "produced
+        // this call").
         JsonNode usage = result.path("usage");
-        long inputTokens = usage.path("input_tokens").asLong(0);
-        long cacheCreation = usage.path("cache_creation_input_tokens").asLong(0);
-        long cacheRead = usage.path("cache_read_input_tokens").asLong(0);
+        JsonNode iterations = usage.path("iterations");
+        JsonNode lastIter = (iterations.isArray() && !iterations.isEmpty())
+                ? iterations.get(iterations.size() - 1)
+                : usage;
+
+        long inputTokens = lastIter.path("input_tokens").asLong(0);
+        long cacheCreation = lastIter.path("cache_creation_input_tokens").asLong(0);
+        long cacheRead = lastIter.path("cache_read_input_tokens").asLong(0);
         long outputTokens = usage.path("output_tokens").asLong(0);
         long turnContext = inputTokens + cacheCreation + cacheRead;
 

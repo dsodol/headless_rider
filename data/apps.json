@@ -1,6 +1,12 @@
 {
   "HeadlessRider": {
     "mainClass": "com.sodol.headless_rider.apps.HeadlessRider",
-    "description": "Kleopatra"
+    "description": "HeadlessRider",
+    "icon": "data/icons/HeadlessRider.ico"
+  },
+  "count_session_tokens": {
+    "mainClass": "com.sodol.dscw.cli_util_apps.CountSessionTokens",
+    "description": "Count tokens in a HeadlessRider session via Anthropic count_tokens API",
+    "cli": true
   }
 }

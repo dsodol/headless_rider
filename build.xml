@@ -28,4 +28,30 @@
         <delete dir="${out.dir}"/>
     </target>
 
+    <target name="run" depends="compile">
+        <fail unless="mainclass" message="run requires -Dmainclass=fully.qualified.ClassName"/>
+        <java classname="${mainclass}" fork="true" failonerror="true">
+            <classpath>
+                <path refid="classpath"/>
+                <pathelement path="${out.dir}"/>
+            </classpath>
+            <arg line="${runargs}"/>
+        </java>
+    </target>
+
+    <target name="count-session-tokens" depends="compile">
+        <java classname="com.sodol.dscw.cli_util_apps.CountSessionTokens" fork="true" failonerror="true">
+            <classpath>
+                <path refid="classpath"/>
+                <pathelement path="${out.dir}"/>
+            </classpath>
+            <arg value="--wd"/>
+            <arg value="${basedir}"/>
+            <arg value="--session"/>
+            <arg value="${basedir}/data_runtime/headless_rider_chats/2026_04_26_14_46_36_799dcb58_4fcf_412d_92b0_d9b02a7ac471.json"/>
+            <arg value="--max-itemized"/>
+            <arg value="0"/>
+        </java>
+    </target>
+
 </project>
