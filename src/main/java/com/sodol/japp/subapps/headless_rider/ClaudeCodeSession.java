@@ -254,7 +254,7 @@ public class ClaudeCodeSession {
         }
 
         cmd.add("--permission-prompt-tool");
-        cmd.add("mcp__ds-dev-mcp__permission_prompt");
+        cmd.add("mcp__hr-mcp__permission_prompt");
 
         // Prompt is piped via stdin, not passed as CLI arg
         return cmd;

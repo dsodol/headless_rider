@@ -1209,7 +1209,7 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
             String url = "http://localhost:" + port + "/" + uuid + "/mcp";
             String json = mapper.writerWithDefaultPrettyPrinter().writeValueAsString(
                     mapper.createObjectNode().set("mcpServers",
-                            mapper.createObjectNode().set("ds-dev-mcp",
+                            mapper.createObjectNode().set("hr-mcp",
                                     mapper.createObjectNode().put("type", "http").put("url", url))));
             Files.writeString(file, json, StandardCharsets.UTF_8);
             log.debug("Wrote CLI MCP config: {}", file);
