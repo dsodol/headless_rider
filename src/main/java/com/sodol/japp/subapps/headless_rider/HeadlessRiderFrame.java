@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sodol.japp.core.ContentFrame;
 import com.sodol.japp.core.FontDataCfg;
+import com.sodol.japp.core.FrameStateTransition;
 import com.sodol.japp.core.Globals;
 import com.sodol.japp.core.PanelName;
 import com.sodol.japp.core.Subapp;
@@ -12,6 +13,7 @@ import com.sodol.japp.core.cfg.DS_ORM;
 import com.sodol.japp.core.cfg.DS_SingleRowCfg;
 import com.sodol.japp.core.swt.DS_SashForm;
 import com.sodol.japp.shared.ChatInputArea;
+import com.sodol.japp.subapps.default_subapp.snippets.SnippetsFrame;
 import com.sodol.japp.webview2.DS_WebView2;
 import com.vladsch.flexmark.ext.gfm.strikethrough.StrikethroughSubscriptExtension;
 import com.vladsch.flexmark.ext.gfm.tasklist.TaskListExtension;
@@ -624,6 +626,10 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
         inputArea = new ChatInputAreaWithAttachments(sashForm, SWT.NONE, getApp());
         inputArea.setSendListener(this::sendMessage);
 
+        // Register as snippet target when input gains focus
+        inputArea.getInputText().addListener(SWT.FocusIn,
+                e -> SnippetsFrame.registerSnippetTarget(this));
+
         sashForm.setWeights(new int[]{sashWeightTop, sashWeightBottom});
 
         // Status bar
@@ -693,6 +699,26 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
     public void setInputText(String text) {
         if (inputArea != null) {
             inputArea.setText(text);
+        }
+    }
+
+    @Override
+    public boolean acceptsSnippets() {
+        return true;
+    }
+
+    @Override
+    public void insertSnippet(String text) {
+        if (inputArea == null || inputArea.isDisposed()) {
+            return;
+        }
+        inputArea.insertAtCaret(text);
+    }
+
+    @Override
+    public void onFrameStateChanged(FrameStateTransition t) {
+        if (t.becameHidden() && SnippetsFrame.getSnippetTarget() == this) {
+            SnippetsFrame.registerSnippetTarget(null);
         }
     }
 
