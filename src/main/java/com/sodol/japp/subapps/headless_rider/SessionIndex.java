@@ -101,6 +101,22 @@ public class SessionIndex {
         }
     }
 
+    /**
+     * Update every project's defaultPromptName from oldName to newName.
+     * Caller is responsible for invoking save() afterward.
+     */
+    public int renameDefaultPrompt(String oldName, String newName) {
+        if (oldName == null) return 0;
+        int count = 0;
+        for (ProjectEntry p : projects) {
+            if (oldName.equals(p.defaultPromptName)) {
+                p.defaultPromptName = newName;
+                count++;
+            }
+        }
+        return count;
+    }
+
     public void addDirectory(String dir) {
         if (getProject(dir) == null) {
             getOrCreateProject(dir);

@@ -30,6 +30,36 @@ public class SystemPromptLibrary {
         return prompts.get(name);
     }
 
+    public void put(String name, String text) {
+        prompts.put(name, text);
+    }
+
+    public void remove(String name) {
+        prompts.remove(name);
+    }
+
+    /**
+     * Rename a key while preserving its position in insertion order.
+     * No-op if oldName doesn't exist or newName already exists (and differs from oldName).
+     */
+    public boolean rename(String oldName, String newName) {
+        if (oldName == null || newName == null || oldName.equals(newName)) return false;
+        if (!prompts.containsKey(oldName)) return false;
+        if (prompts.containsKey(newName)) return false;
+
+        Map<String, String> rebuilt = new LinkedHashMap<>();
+        for (Map.Entry<String, String> e : prompts.entrySet()) {
+            if (e.getKey().equals(oldName)) {
+                rebuilt.put(newName, e.getValue());
+            } else {
+                rebuilt.put(e.getKey(), e.getValue());
+            }
+        }
+        prompts.clear();
+        prompts.putAll(rebuilt);
+        return true;
+    }
+
     public static SystemPromptLibrary load(Path file) {
         SystemPromptLibrary lib = new SystemPromptLibrary();
         if (file == null || !Files.exists(file)) {

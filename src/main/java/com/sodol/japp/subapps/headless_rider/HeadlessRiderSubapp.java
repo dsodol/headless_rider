@@ -44,6 +44,7 @@ public class HeadlessRiderSubapp extends Subapp implements DS_SingleRowCfg {
     private ToolbarButton toolbarButton;
     private MenuItem menuItem;
     private MenuItem removeDirMenuItem;
+    private MenuItem editPromptsMenuItem;
     private SessionIndex sessionIndex;
     private SessionListFrame sessionListFrame;
     private McpServerBackend mcpServer;
@@ -172,6 +173,40 @@ public class HeadlessRiderSubapp extends Subapp implements DS_SingleRowCfg {
         removeDirMenuItem = new MenuItem(fileMenu, SWT.PUSH);
         removeDirMenuItem.setText("Remove Directory from Chat DB...");
         removeDirMenuItem.addListener(SWT.Selection, e -> showRemoveDirectoryDialog());
+
+        editPromptsMenuItem = new MenuItem(fileMenu, SWT.PUSH);
+        editPromptsMenuItem.setText("Edit System Prompts...");
+        editPromptsMenuItem.addListener(SWT.Selection, e -> showEditPromptsDialog());
+    }
+
+    private void showEditPromptsDialog() {
+        if (promptLibrary == null) return;
+
+        SystemPromptDialog dialog = new SystemPromptDialog(app.getShell(), promptLibrary.getPrompts());
+        if (!dialog.open()) return;
+
+        promptLibrary.getPrompts().clear();
+        promptLibrary.getPrompts().putAll(dialog.getResult());
+        promptLibrary.save(app.getWorkingDirectory().resolve(PROMPTS_FILE));
+
+        if (sessionIndex != null && !dialog.getRenames().isEmpty()) {
+            int touched = 0;
+            for (Map.Entry<String, String> rename : dialog.getRenames().entrySet()) {
+                touched += sessionIndex.renameDefaultPrompt(rename.getKey(), rename.getValue());
+            }
+            // Drop default-prompt references for any names that no longer exist
+            // (covers deletes — names absent from result map have no "rename" record).
+            for (ProjectEntry p : sessionIndex.getProjects()) {
+                if (p.defaultPromptName != null && !promptLibrary.getPrompts().containsKey(p.defaultPromptName)) {
+                    p.defaultPromptName = null;
+                    touched++;
+                }
+            }
+            if (touched > 0) sessionIndex.save();
+        }
+
+        log.info("System prompt library saved ({} entries, {} renames)",
+                promptLibrary.getPrompts().size(), dialog.getRenames().size());
     }
 
     private void showRemoveDirectoryDialog() {
