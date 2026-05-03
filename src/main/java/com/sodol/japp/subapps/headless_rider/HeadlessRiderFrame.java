@@ -72,6 +72,7 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
     }
 
     private static final String MESSAGES_FONT_PLACEHOLDER = "/*FONT*/";
+    private static final String MESSAGES_CODE_FONT_PLACEHOLDER = "/*CODE_FONT*/";
     private static final String MESSAGES_HTML_TEMPLATE = """
             <!DOCTYPE html>
             <html>
@@ -93,7 +94,7 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
                 .content-plain { white-space: pre-wrap; margin-top: 4px; }
                 #stream { white-space: pre-wrap; }
                 /* Markdown rendered elements */
-                .content code { background: #f6f8fa; padding: 2px 6px; border-radius: 3px; font-family: "Consolas", "Monaco", monospace; font-size: 85%; }
+                .content code { background: #f6f8fa; padding: 2px 6px; border-radius: 3px; /*CODE_FONT*/ font-size: 85%; }
                 .content pre { background: #f6f8fa; padding: 16px; overflow-x: auto; border-radius: 6px; line-height: 1.45; }
                 .content pre code { background: none; padding: 0; }
                 .content blockquote { border-left: 4px solid #dfe2e5; margin: 0; padding: 0 16px; color: #6a737d; }
@@ -112,7 +113,8 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
                 .tool-result { margin-top: 8px; padding-top: 8px; border-top: 1px dashed #ccc; }
                 .tool-error { color: #dc2626; }
                 .task-status { color: #888; font-size: 0.85em; font-style: italic; padding: 4px 0; }
-            </style></head>
+            </style>
+            <style id="codeFontStyle"></style></head>
             <body><div id="chat"></div>
             <script>
             var _stickyThreshold = 24;
@@ -835,8 +837,15 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
         return "font-family: '" + fc.getName() + "', monospace; font-size: " + fc.getHeight() + "pt;";
     }
 
+    private String buildMessagesCodeFontCss() {
+        FontDataCfg fc = getApp().getDefaultMonospacedFontDataCfg();
+        return "font-family: '" + fc.getName() + "', monospace;";
+    }
+
     private String buildMessagesHtml() {
-        return MESSAGES_HTML_TEMPLATE.replace(MESSAGES_FONT_PLACEHOLDER, buildMessagesFontCss());
+        return MESSAGES_HTML_TEMPLATE
+                .replace(MESSAGES_FONT_PLACEHOLDER, buildMessagesFontCss())
+                .replace(MESSAGES_CODE_FONT_PLACEHOLDER, buildMessagesCodeFontCss());
     }
 
     private String buildRawHtml() {
@@ -849,10 +858,17 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
         webView.executeScript(js, null);
     }
 
+    private void applyMessagesCodeFontViaJs(DS_WebView2 webView, FontDataCfg fc) {
+        String js = "var s=document.getElementById('codeFontStyle');"
+                + "if(s){s.textContent=\".content code{font-family:'" + fc.getName() + "',monospace;}\";}";
+        webView.executeScript(js, null);
+    }
+
     @Override
     public void onAppConfigChanged() {
         if (messagesReady && messagesWebView != null && !messagesWebView.isDisposed()) {
             applyFontViaJs(messagesWebView, getApp().getDefaultEditorFontDataCfg(), "sans-serif");
+            applyMessagesCodeFontViaJs(messagesWebView, getApp().getDefaultMonospacedFontDataCfg());
         }
         if (rawReady && rawWebView != null && !rawWebView.isDisposed()) {
             applyFontViaJs(rawWebView, getApp().getDefaultMonospacedFontDataCfg(), "monospace");
