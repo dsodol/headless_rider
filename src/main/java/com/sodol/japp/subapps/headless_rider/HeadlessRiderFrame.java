@@ -12,6 +12,9 @@ import com.sodol.japp.core.Subapp;
 import com.sodol.japp.core.cfg.DS_ORM;
 import com.sodol.japp.core.cfg.DS_SingleRowCfg;
 import com.sodol.japp.core.swt.DS_SashForm;
+import com.sodol.japp.shared.Blurb;
+import com.sodol.japp.shared.BlurbDialog;
+import com.sodol.japp.shared.BlurbStore;
 import com.sodol.japp.shared.ChatInputArea;
 import com.sodol.japp.subapps.default_subapp.snippets.SnippetsFrame;
 import com.sodol.japp.webview2.DS_WebView2;
@@ -52,6 +55,8 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
 
     private static final String[] MODELS = {"opus[1m]", "sonnet[1m]", "opus", "sonnet", "haiku"};
     private static final String DEFAULT_MODEL = "opus[1m]";
+
+    private static final String BLURBS_FILE = "hr_blurbs.json";
 
     private static final String[] PERMISSION_MODES = {"default", "acceptEdits", "plan", "bypassPermissions"};
     private static final String DEFAULT_PERMISSION_MODE = "default";
@@ -632,6 +637,8 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
         inputArea.getInputText().addListener(SWT.FocusIn,
                 e -> SnippetsFrame.registerSnippetTarget(this));
 
+        inputArea.setBlurbButtonListener(e -> showBlurbs());
+
         sashForm.setWeights(new int[]{sashWeightTop, sashWeightBottom});
 
         // Status bar
@@ -654,6 +661,7 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
         stopButton.setLayoutData(stopData);
         stopButton.addListener(SWT.Selection, e -> {
             session.cancel();
+            finalizeAssistantStream();
             stopThinking();
             setStatus("Cancelled");
         });
@@ -715,6 +723,24 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
             return;
         }
         inputArea.insertAtCaret(text);
+    }
+
+    private void showBlurbs() {
+        String selectedText = inputArea.getInputText().getSelectionText();
+        if (selectedText != null && !selectedText.isEmpty()) {
+            BlurbStore store = new BlurbStore(getApp(), BLURBS_FILE);
+            List<Blurb> blurbs = new ArrayList<>(store.load());
+            blurbs.add(new Blurb(selectedText));
+            store.save(blurbs);
+            log.info("Auto-added blurb from selection ({} chars)", selectedText.length());
+        }
+
+        org.eclipse.swt.graphics.Point buttonLoc = inputArea.getBlurbButton().toDisplay(0, 0);
+        BlurbDialog dialog = new BlurbDialog(sashForm.getShell(), buttonLoc, getApp(), BLURBS_FILE);
+        String content = dialog.open();
+        if (content != null) {
+            inputArea.insertAtCaret(content);
+        }
     }
 
     @Override
@@ -808,7 +834,10 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
 
             @Override
             public void onDone() {
-                getDisplay().asyncExec(() -> stopThinking());
+                getDisplay().asyncExec(() -> {
+                    finalizeAssistantStream();
+                    stopThinking();
+                });
             }
 
             @Override
