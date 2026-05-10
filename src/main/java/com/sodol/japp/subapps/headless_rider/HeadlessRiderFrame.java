@@ -426,7 +426,7 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
 
     @Override
     public PanelName getDefaultPanel() {
-        return PanelName.CENTER_LEFT;
+        return PanelName.CENTER_RIGHT;
     }
 
     @Override

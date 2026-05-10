@@ -360,8 +360,10 @@ public class HeadlessRiderSubapp extends Subapp implements DS_SingleRowCfg {
     public HeadlessRiderFrame createNew(Path defaultDirectory) {
         String defaultPromptName = sessionIndex != null
                 ? sessionIndex.getDefaultPrompt(defaultDirectory.toString()) : null;
+        String defaultInitialPrompt = sessionIndex != null
+                ? sessionIndex.getDefaultInitialPrompt(defaultDirectory.toString()) : null;
         NewChatDialog dialog = new NewChatDialog(app.getShell(), defaultDirectory,
-                promptLibrary.getPrompts(), defaultPromptName);
+                promptLibrary.getPrompts(), defaultPromptName, defaultInitialPrompt);
         if (!dialog.open()) {
             return null;
         }
@@ -380,7 +382,7 @@ public class HeadlessRiderSubapp extends Subapp implements DS_SingleRowCfg {
         frame.createContent();
 
         openFrames.put(uuid, frame);
-        app.route(frame, PanelName.CENTER_LEFT);
+        app.route(frame, PanelName.CENTER_RIGHT);
 
         // Register in session index
         if (sessionIndex != null) {
@@ -438,7 +440,7 @@ public class HeadlessRiderSubapp extends Subapp implements DS_SingleRowCfg {
         frame.createContent();
 
         openFrames.put(uuid, frame);
-        app.route(frame, PanelName.CENTER_LEFT);
+        app.route(frame, PanelName.CENTER_RIGHT);
 
         if (text != null && !text.isEmpty()) {
             if (send) {
@@ -521,7 +523,7 @@ public class HeadlessRiderSubapp extends Subapp implements DS_SingleRowCfg {
         frame.createContent();
 
         openFrames.put(entry.sessionId, frame);
-        app.route(frame, PanelName.CENTER_LEFT);
+        app.route(frame, PanelName.CENTER_RIGHT);
 
         log.info("Opened session '{}' (uuid={})", entry.chatName, entry.sessionId);
     }

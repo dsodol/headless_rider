@@ -101,6 +101,24 @@ public class SessionIndex {
         }
     }
 
+    public String getDefaultInitialPrompt(String workingDirectory) {
+        ProjectEntry p = getProject(workingDirectory);
+        return p != null ? p.defaultInitialPrompt : null;
+    }
+
+    public void setDefaultInitialPrompt(String workingDirectory, String text) {
+        getOrCreateProject(workingDirectory).defaultInitialPrompt = text;
+        save();
+    }
+
+    public void clearDefaultInitialPrompt(String workingDirectory) {
+        ProjectEntry p = getProject(workingDirectory);
+        if (p != null) {
+            p.defaultInitialPrompt = null;
+            save();
+        }
+    }
+
     /**
      * Update every project's defaultPromptName from oldName to newName.
      * Caller is responsible for invoking save() afterward.
@@ -177,6 +195,7 @@ public class SessionIndex {
                     p.path = node.path("path").asText("");
                     p.nextSessionNumber = node.path("nextSessionNumber").asInt(1);
                     p.defaultPromptName = node.path("defaultPromptName").asText(null);
+                    p.defaultInitialPrompt = node.path("defaultInitialPrompt").asText(null);
                     p.defaultModel = node.path("defaultModel").asText(null);
                     p.projectInstructions = node.path("projectInstructions").asText(null);
                     projects.add(p);
@@ -239,6 +258,7 @@ public class SessionIndex {
                 node.put("path", p.path);
                 node.put("nextSessionNumber", p.nextSessionNumber);
                 if (p.defaultPromptName != null) node.put("defaultPromptName", p.defaultPromptName);
+                if (p.defaultInitialPrompt != null) node.put("defaultInitialPrompt", p.defaultInitialPrompt);
                 if (p.defaultModel != null) node.put("defaultModel", p.defaultModel);
                 if (p.projectInstructions != null) node.put("projectInstructions", p.projectInstructions);
             }

@@ -7,6 +7,7 @@ public class ProjectEntry {
     public String path;
     public int nextSessionNumber = 1;
     public String defaultPromptName;
+    public String defaultInitialPrompt;
     public String defaultModel;
     public String projectInstructions;
 }

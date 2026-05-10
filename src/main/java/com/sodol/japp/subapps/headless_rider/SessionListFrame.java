@@ -180,6 +180,18 @@ public class SessionListFrame extends SingletonFrame {
                 });
             }
 
+            // "Set Default Initial Prompt..." — only on directory nodes
+            if (dir != null) {
+                MenuItem initialItem = new MenuItem(menu, SWT.PUSH);
+                SessionIndex idx2 = subapp.getSessionIndex();
+                String currentInitial = idx2 != null ? idx2.getDefaultInitialPrompt(dir) : null;
+                initialItem.setText("Set Default Initial Prompt..." + previewSuffix(currentInitial));
+                String capturedDir2 = dir;
+                String capturedInitial = currentInitial;
+                initialItem.addListener(SWT.Selection,
+                        ev -> openDefaultInitialDialog(capturedDir2, capturedInitial));
+            }
+
             // "New Session"
             MenuItem newItem = new MenuItem(menu, SWT.PUSH);
             newItem.setText("New Session");
@@ -376,6 +388,74 @@ public class SessionListFrame extends SingletonFrame {
                 parentBounds.x + (parentBounds.width - dlgSize.x) / 2,
                 parentBounds.y + (parentBounds.height - dlgSize.y) / 2);
         dlg.open();
+    }
+
+    private void openDefaultInitialDialog(String workingDirectory, String currentText) {
+        org.eclipse.swt.widgets.Shell dlg = new org.eclipse.swt.widgets.Shell(
+                tree.getShell(), SWT.DIALOG_TRIM | SWT.APPLICATION_MODAL | SWT.RESIZE);
+        dlg.setText("Default Initial Prompt for " + Path.of(workingDirectory).getFileName());
+        dlg.setLayout(new org.eclipse.swt.layout.GridLayout(1, false));
+
+        org.eclipse.swt.widgets.Text textWidget = new org.eclipse.swt.widgets.Text(
+                dlg, SWT.BORDER | SWT.MULTI | SWT.WRAP | SWT.V_SCROLL);
+        textWidget.setText(currentText != null ? currentText : "");
+        org.eclipse.swt.layout.GridData textData = new org.eclipse.swt.layout.GridData(
+                SWT.FILL, SWT.FILL, true, true);
+        textWidget.setLayoutData(textData);
+
+        org.eclipse.swt.widgets.Composite buttonBar =
+                new org.eclipse.swt.widgets.Composite(dlg, SWT.NONE);
+        buttonBar.setLayoutData(new org.eclipse.swt.layout.GridData(SWT.RIGHT, SWT.CENTER, false, false));
+        buttonBar.setLayout(new org.eclipse.swt.layout.GridLayout(3, false));
+
+        org.eclipse.swt.widgets.Button okBtn =
+                new org.eclipse.swt.widgets.Button(buttonBar, SWT.PUSH);
+        okBtn.setText("OK");
+        okBtn.addListener(SWT.Selection, ev -> {
+            SessionIndex idx = subapp.getSessionIndex();
+            if (idx != null) {
+                String entered = textWidget.getText();
+                if (entered == null || entered.trim().isEmpty()) {
+                    idx.clearDefaultInitialPrompt(workingDirectory);
+                } else {
+                    idx.setDefaultInitialPrompt(workingDirectory, entered);
+                }
+            }
+            dlg.dispose();
+        });
+
+        org.eclipse.swt.widgets.Button clearBtn =
+                new org.eclipse.swt.widgets.Button(buttonBar, SWT.PUSH);
+        clearBtn.setText("Clear");
+        clearBtn.addListener(SWT.Selection, ev -> {
+            SessionIndex idx = subapp.getSessionIndex();
+            if (idx != null) idx.clearDefaultInitialPrompt(workingDirectory);
+            dlg.dispose();
+        });
+
+        org.eclipse.swt.widgets.Button cancelBtn =
+                new org.eclipse.swt.widgets.Button(buttonBar, SWT.PUSH);
+        cancelBtn.setText("Cancel");
+        cancelBtn.addListener(SWT.Selection, ev -> dlg.dispose());
+
+        dlg.setDefaultButton(okBtn);
+        dlg.pack();
+        dlg.setMinimumSize(500, 300);
+        dlg.setSize(500, 300);
+        var parentBounds = tree.getShell().getBounds();
+        var dlgSize = dlg.getSize();
+        dlg.setLocation(
+                parentBounds.x + (parentBounds.width - dlgSize.x) / 2,
+                parentBounds.y + (parentBounds.height - dlgSize.y) / 2);
+        dlg.open();
+    }
+
+    private static String previewSuffix(String text) {
+        if (text == null) return "";
+        String oneLine = text.replace("\n", " ").replace("\r", " ").trim();
+        if (oneLine.isEmpty()) return "";
+        if (oneLine.length() > 20) return " [" + oneLine.substring(0, 20) + "…]";
+        return " [" + oneLine + "]";
     }
 
     @Override

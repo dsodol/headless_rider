@@ -19,6 +19,7 @@ public class NewChatDialog {
     private final Path defaultDirectory;
     private final Map<String, String> promptLibrary;
     private final String defaultPromptName;
+    private final String defaultInitialPrompt;
 
     private String name;
     private Path workingDirectory;
@@ -28,11 +29,13 @@ public class NewChatDialog {
     private boolean ok;
 
     public NewChatDialog(Shell parentShell, Path defaultDirectory,
-                         Map<String, String> promptLibrary, String defaultPromptName) {
+                         Map<String, String> promptLibrary, String defaultPromptName,
+                         String defaultInitialPrompt) {
         this.parentShell = parentShell;
         this.defaultDirectory = defaultDirectory;
         this.promptLibrary = promptLibrary;
         this.defaultPromptName = defaultPromptName;
+        this.defaultInitialPrompt = defaultInitialPrompt;
     }
 
     /**
@@ -143,7 +146,9 @@ public class NewChatDialog {
         GridData initialData = new GridData(SWT.FILL, SWT.CENTER, true, false);
         initialData.horizontalSpan = 2;
         initialPromptText.setLayoutData(initialData);
-        initialPromptText.setText("Hi, this is session start");
+        initialPromptText.setText(defaultInitialPrompt != null
+                ? defaultInitialPrompt
+                : "Hi, this is session start");
 
         // Model
         Label modelLabel = new Label(shell, SWT.NONE);
