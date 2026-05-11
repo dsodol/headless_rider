@@ -53,3 +53,19 @@ Explain in plain language the options.
 
 ## DO NOT SPAWN AGENTS UNLESS SPECIFICALLY REQUESTED.
 
+## Writing literal \XXXXX escapes to files
+
+Symptom: when a Write/Edit tool argument contains the contiguous substring backslash + lowercase u + 4 hex digits, Claude's output pipeline normalises it to the corresponding Unicode glyph BEFORE the tool sees it. Result: file gets the 3-byte UTF-8 encoding of the character instead of the 6-byte literal escape.
+
+Why: pattern-based normalisation on the contiguous \XXXXX shape during JSON serialisation of tool arguments. Tools themselves are byte-exact; the loss happens upstream.
+
+Workaround: never let \u sit adjacent in a single tool argument. Build the literal sequence on disk from fragments.
+
+Stricter rule: in any single Edit, `new_string` must not contain backslash AND `u`+4hex at the same time. Even non-adjacent. The normalisation fires more often than you expect.
+
+1. First Edit: get the backslash and a non-conflicting placeholder onto disk. E.g. write `\PLACEHOLDER` where the escape should end up. Old/new can both contain `\` because no `u`+4hex is adjacent.
+2. Second Edit: replace just `PLACEHOLDER` with `u2261`. Critical: `new_string` is `u2261` with NO backslash. The backslash already on disk fuses with the new `u2261` to form the literal `\u2261` -- but the fusion happens on disk, not in your message.
+3. Verify with Read after each Edit. If the disk still shows the glyph, repeat with a different placeholder.
+
+Generalisation: any time a transformation layer mangles a specific byte pattern, never let that pattern exist in a single message — assemble it on disk from fragments that don't trigger the transform.
+
