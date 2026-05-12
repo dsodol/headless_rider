@@ -164,6 +164,7 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
             function addMsg(role, roleClass, text, collapsed) {
                 var stick = _atBottom();
                 var m = _mkMsg(role, roleClass, !!collapsed);
+                m.content.style.whiteSpace = 'pre-wrap';
                 m.content.textContent = text;
                 document.getElementById('chat').appendChild(m.root);
                 _maybeScroll(stick);
