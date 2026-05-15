@@ -59,7 +59,7 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
     private static final String BLURBS_FILE = "hr_blurbs.json";
 
     private static final String[] PERMISSION_MODES = {"default", "acceptEdits", "plan", "bypassPermissions"};
-    private static final String DEFAULT_PERMISSION_MODE = "default";
+    private static final String DEFAULT_PERMISSION_MODE = "acceptEdits";
 
     // Flexmark markdown parser and HTML renderer (thread-safe, reusable)
     private static final Parser mdParser;

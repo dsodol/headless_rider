@@ -235,11 +235,15 @@ public class ClaudeCodeSession {
                 cmd.add("--mcp-config");
                 cmd.add(mcpConfigPath);
             }
+            cmd.add("--tools");
+            cmd.add("Read,Edit");
             cmd.add("--allowed-tools");
-            cmd.add("mcp__hr-mcp__*");
+            cmd.add("Read Edit mcp__hr-mcp__*");
         } else {
+            cmd.add("--tools");
+            cmd.add("Read,Edit");
             cmd.add("--allowed-tools");
-            cmd.add("");
+            cmd.add("Read Edit");
         }
 
         if (systemPrompt != null && !systemPrompt.trim().isEmpty()) {
