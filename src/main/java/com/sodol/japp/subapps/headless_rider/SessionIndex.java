@@ -119,6 +119,24 @@ public class SessionIndex {
         }
     }
 
+    public List<String> getDefaultMcpDirs(String workingDirectory) {
+        ProjectEntry p = getProject(workingDirectory);
+        return p != null ? p.defaultMcpDirs : null;
+    }
+
+    public void setDefaultMcpDirs(String workingDirectory, List<String> dirs) {
+        getOrCreateProject(workingDirectory).defaultMcpDirs = new ArrayList<>(dirs);
+        save();
+    }
+
+    public void clearDefaultMcpDirs(String workingDirectory) {
+        ProjectEntry p = getProject(workingDirectory);
+        if (p != null) {
+            p.defaultMcpDirs = new ArrayList<>();
+            save();
+        }
+    }
+
     /**
      * Update every project's defaultPromptName from oldName to newName.
      * Caller is responsible for invoking save() afterward.
@@ -198,6 +216,12 @@ public class SessionIndex {
                     p.defaultInitialPrompt = node.path("defaultInitialPrompt").asText(null);
                     p.defaultModel = node.path("defaultModel").asText(null);
                     p.projectInstructions = node.path("projectInstructions").asText(null);
+                    JsonNode mcpDirsNode = node.path("defaultMcpDirs");
+                    if (mcpDirsNode.isArray()) {
+                        for (JsonNode dirNode : mcpDirsNode) {
+                            p.defaultMcpDirs.add(dirNode.asText());
+                        }
+                    }
                     projects.add(p);
                 }
                 log.info("Loaded session index: {} sessions, {} projects", sessions.size(), projects.size());
@@ -261,6 +285,12 @@ public class SessionIndex {
                 if (p.defaultInitialPrompt != null) node.put("defaultInitialPrompt", p.defaultInitialPrompt);
                 if (p.defaultModel != null) node.put("defaultModel", p.defaultModel);
                 if (p.projectInstructions != null) node.put("projectInstructions", p.projectInstructions);
+                if (p.defaultMcpDirs != null && !p.defaultMcpDirs.isEmpty()) {
+                    ArrayNode mcpDirsArray = node.putArray("defaultMcpDirs");
+                    for (String dir : p.defaultMcpDirs) {
+                        mcpDirsArray.add(dir);
+                    }
+                }
             }
 
             String json = mapper.writerWithDefaultPrettyPrinter().writeValueAsString(root);

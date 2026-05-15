@@ -394,6 +394,7 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
     private Path mcpConfigFile;
     private Path mcpCliConfigFile; // temp file for --mcp-config
     private org.eclipse.swt.widgets.List dirList;
+    private List<String> defaultMcpDirsToSeed;
 
     public HeadlessRiderFrame(Subapp owner) {
         super(owner);
@@ -419,6 +420,7 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
     public void setModel(String model) { this.model = model; }
     public String getPermissionMode() { return permissionMode; }
     public void setPermissionMode(String permissionMode) { this.permissionMode = permissionMode; }
+    public void setDefaultMcpDirsToSeed(List<String> dirs) { this.defaultMcpDirsToSeed = dirs; }
 
     @Override
     public String getTitle() {
@@ -482,6 +484,12 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
         // MCP config — same name as session file but with _mcp suffix
         mcpConfigFile = mcpConfigPathFromSession(sessionFile);
         mcpConfig = SessionMcpConfig.load(mcpConfigFile);
+
+        // Seed from project default on first-time creation (empty config + non-null seed list)
+        if (defaultMcpDirsToSeed != null && !defaultMcpDirsToSeed.isEmpty() && mcpConfig.getDirs().isEmpty()) {
+            mcpConfig.getDirs().addAll(defaultMcpDirsToSeed);
+            mcpConfig.save(mcpConfigFile);
+        }
 
         // Ensure working directory is always in the dirs list
         String wdStr = wd.toString();

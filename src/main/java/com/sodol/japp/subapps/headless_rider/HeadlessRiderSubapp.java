@@ -379,6 +379,10 @@ public class HeadlessRiderSubapp extends Subapp implements DS_SingleRowCfg {
         frame.setSystemPrompt(dialog.getSystemPrompt());
         frame.setInitialPrompt(dialog.getInitialPrompt());
         frame.setModel(dialog.getModel());
+        if (sessionIndex != null) {
+            frame.setDefaultMcpDirsToSeed(
+                    sessionIndex.getDefaultMcpDirs(dialog.getWorkingDirectory().toString()));
+        }
         frame.createContent();
 
         openFrames.put(uuid, frame);
@@ -437,6 +441,9 @@ public class HeadlessRiderSubapp extends Subapp implements DS_SingleRowCfg {
         frame.setWorkingDirectory(dirStr);
         frame.setSystemPrompt(systemPromptText);
         frame.setModel("opus[1m]");
+        if (sessionIndex != null) {
+            frame.setDefaultMcpDirsToSeed(sessionIndex.getDefaultMcpDirs(dirStr));
+        }
         frame.createContent();
 
         openFrames.put(uuid, frame);

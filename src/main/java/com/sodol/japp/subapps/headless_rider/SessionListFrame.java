@@ -192,6 +192,19 @@ public class SessionListFrame extends SingletonFrame {
                         ev -> openDefaultInitialDialog(capturedDir2, capturedInitial));
             }
 
+            // "Set Default MCP Dirs..." — only on directory nodes
+            if (dir != null) {
+                MenuItem mcpItem = new MenuItem(menu, SWT.PUSH);
+                SessionIndex idx3 = subapp.getSessionIndex();
+                List<String> currentMcpDirs = idx3 != null ? idx3.getDefaultMcpDirs(dir) : null;
+                int n = currentMcpDirs != null ? currentMcpDirs.size() : 0;
+                mcpItem.setText("Set Default MCP Dirs..." + (n > 0 ? " [" + n + " dir" + (n == 1 ? "" : "s") + "]" : ""));
+                String capturedDir3 = dir;
+                List<String> capturedDirs = currentMcpDirs != null ? new ArrayList<>(currentMcpDirs) : new ArrayList<>();
+                mcpItem.addListener(SWT.Selection,
+                        ev -> openDefaultMcpDirsDialog(capturedDir3, capturedDirs));
+            }
+
             // "New Session"
             MenuItem newItem = new MenuItem(menu, SWT.PUSH);
             newItem.setText("New Session");
@@ -430,6 +443,93 @@ public class SessionListFrame extends SingletonFrame {
         clearBtn.addListener(SWT.Selection, ev -> {
             SessionIndex idx = subapp.getSessionIndex();
             if (idx != null) idx.clearDefaultInitialPrompt(workingDirectory);
+            dlg.dispose();
+        });
+
+        org.eclipse.swt.widgets.Button cancelBtn =
+                new org.eclipse.swt.widgets.Button(buttonBar, SWT.PUSH);
+        cancelBtn.setText("Cancel");
+        cancelBtn.addListener(SWT.Selection, ev -> dlg.dispose());
+
+        dlg.setDefaultButton(okBtn);
+        dlg.pack();
+        dlg.setMinimumSize(500, 300);
+        dlg.setSize(500, 300);
+        var parentBounds = tree.getShell().getBounds();
+        var dlgSize = dlg.getSize();
+        dlg.setLocation(
+                parentBounds.x + (parentBounds.width - dlgSize.x) / 2,
+                parentBounds.y + (parentBounds.height - dlgSize.y) / 2);
+        dlg.open();
+    }
+
+    private void openDefaultMcpDirsDialog(String workingDirectory, List<String> currentDirs) {
+        org.eclipse.swt.widgets.Shell dlg = new org.eclipse.swt.widgets.Shell(
+                tree.getShell(), SWT.DIALOG_TRIM | SWT.APPLICATION_MODAL | SWT.RESIZE);
+        dlg.setText("Default MCP Dirs for " + Path.of(workingDirectory).getFileName());
+        dlg.setLayout(new org.eclipse.swt.layout.GridLayout(1, false));
+
+        org.eclipse.swt.widgets.List listWidget = new org.eclipse.swt.widgets.List(
+                dlg, SWT.BORDER | SWT.SINGLE | SWT.V_SCROLL);
+        listWidget.setLayoutData(new org.eclipse.swt.layout.GridData(SWT.FILL, SWT.FILL, true, true));
+        for (String d : currentDirs) listWidget.add(d);
+
+        org.eclipse.swt.widgets.Composite addRemoveBar =
+                new org.eclipse.swt.widgets.Composite(dlg, SWT.NONE);
+        addRemoveBar.setLayoutData(new org.eclipse.swt.layout.GridData(SWT.LEFT, SWT.CENTER, false, false));
+        addRemoveBar.setLayout(new org.eclipse.swt.layout.GridLayout(2, false));
+
+        org.eclipse.swt.widgets.Button addBtn =
+                new org.eclipse.swt.widgets.Button(addRemoveBar, SWT.PUSH);
+        addBtn.setText("Add Directory...");
+        addBtn.addListener(SWT.Selection, ev -> {
+            DirectoryDialog dd = new DirectoryDialog(dlg);
+            dd.setMessage("Select directory to add");
+            String selected = dd.open();
+            if (selected != null && Files.isDirectory(Path.of(selected))) {
+                // De-dup; the in-frame editor at HeadlessRiderFrame uses the same rule
+                for (String existing : listWidget.getItems()) {
+                    if (existing.equals(selected)) return;
+                }
+                listWidget.add(selected);
+            }
+        });
+
+        org.eclipse.swt.widgets.Button removeBtn =
+                new org.eclipse.swt.widgets.Button(addRemoveBar, SWT.PUSH);
+        removeBtn.setText("Remove");
+        removeBtn.addListener(SWT.Selection, ev -> {
+            int sel = listWidget.getSelectionIndex();
+            if (sel >= 0) listWidget.remove(sel);
+        });
+
+        org.eclipse.swt.widgets.Composite buttonBar =
+                new org.eclipse.swt.widgets.Composite(dlg, SWT.NONE);
+        buttonBar.setLayoutData(new org.eclipse.swt.layout.GridData(SWT.RIGHT, SWT.CENTER, false, false));
+        buttonBar.setLayout(new org.eclipse.swt.layout.GridLayout(3, false));
+
+        org.eclipse.swt.widgets.Button okBtn =
+                new org.eclipse.swt.widgets.Button(buttonBar, SWT.PUSH);
+        okBtn.setText("OK");
+        okBtn.addListener(SWT.Selection, ev -> {
+            SessionIndex idx = subapp.getSessionIndex();
+            if (idx != null) {
+                String[] items = listWidget.getItems();
+                if (items.length == 0) {
+                    idx.clearDefaultMcpDirs(workingDirectory);
+                } else {
+                    idx.setDefaultMcpDirs(workingDirectory, java.util.Arrays.asList(items));
+                }
+            }
+            dlg.dispose();
+        });
+
+        org.eclipse.swt.widgets.Button clearBtn =
+                new org.eclipse.swt.widgets.Button(buttonBar, SWT.PUSH);
+        clearBtn.setText("Clear");
+        clearBtn.addListener(SWT.Selection, ev -> {
+            SessionIndex idx = subapp.getSessionIndex();
+            if (idx != null) idx.clearDefaultMcpDirs(workingDirectory);
             dlg.dispose();
         });
 
