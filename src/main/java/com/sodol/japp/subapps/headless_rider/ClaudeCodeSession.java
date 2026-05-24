@@ -236,14 +236,14 @@ public class ClaudeCodeSession {
                 cmd.add(mcpConfigPath);
             }
             cmd.add("--tools");
-            cmd.add("Read,Edit");
+            cmd.add("Read,Edit,WebSearch");
             cmd.add("--allowed-tools");
-            cmd.add("Read Edit mcp__hr-mcp__*");
+            cmd.add("Read Edit WebSearch mcp__hr-mcp__*");
         } else {
             cmd.add("--tools");
-            cmd.add("Read,Edit");
+            cmd.add("Read,Edit,WebSearch");
             cmd.add("--allowed-tools");
-            cmd.add("Read Edit");
+            cmd.add("Read Edit WebSearch");
         }
 
         if (systemPrompt != null && !systemPrompt.trim().isEmpty()) {
