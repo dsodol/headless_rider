@@ -190,6 +190,20 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
         propsLayout.marginHeight = 8;
         props.setLayout(propsLayout);
 
+        Label detailsLabel = new Label(props, SWT.NONE);
+        detailsLabel.setText("Launch details:");
+        GridData detailsLabelData = new GridData(SWT.LEFT, SWT.TOP, false, false);
+        detailsLabelData.horizontalSpan = 2;
+        detailsLabel.setLayoutData(detailsLabelData);
+
+        org.eclipse.swt.widgets.Text infoText = new org.eclipse.swt.widgets.Text(props,
+                SWT.BORDER | SWT.MULTI | SWT.READ_ONLY | SWT.WRAP | SWT.V_SCROLL);
+        GridData infoData = new GridData(SWT.FILL, SWT.TOP, true, false);
+        infoData.horizontalSpan = 2;
+        infoData.heightHint = 180;
+        infoText.setLayoutData(infoData);
+        infoText.setText(buildPropertiesInfo(command, wdStr, resume));
+
         Label dirsLabel = new Label(props, SWT.NONE);
         dirsLabel.setText("MCP Directories:");
         GridData dirsLabelData = new GridData(SWT.LEFT, SWT.TOP, false, false);
@@ -284,6 +298,11 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
             cmd.append(" --strict-mcp-config");
         }
 
+        // Same tool policy as the headless ClaudeCodeSession: restrict the built-in
+        // surface and auto-approve those + the hr-mcp tools.
+        cmd.append(" --tools Read,Edit,WebSearch");
+        cmd.append(" --allowed-tools ").append(q("Read Edit WebSearch mcp__hr-mcp__*"));
+
         if (systemPrompt != null && !systemPrompt.trim().isEmpty()) {
             Path promptFile = sessionFile.resolveSibling(sessionFile.getFileName() + "_sysprompt.txt");
             if (!Files.exists(promptFile)) {
@@ -309,6 +328,22 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
     /** Quote an argument for CreateProcessW (double-quote, escaping embedded quotes). */
     private static String q(String s) {
         return "\"" + s.replace("\"", "\\\"") + "\"";
+    }
+
+    /** Read-only launch summary for the Properties tab: command line, system prompt, etc. */
+    private String buildPropertiesInfo(String command, String wdStr, boolean resume) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("Working dir : ").append(wdStr).append('\n');
+        sb.append("Session id  : ").append(frameUuid).append(resume ? "  (resume)" : "  (new)").append('\n');
+        sb.append("Model       : ").append(model).append('\n');
+        sb.append("Permission  : ").append(permissionMode).append('\n');
+        sb.append("Sys prompt  : ").append(appendSystemPrompt ? "append" : "replace").append('\n');
+        sb.append('\n');
+        sb.append("Command line:\n").append(command).append('\n');
+        sb.append('\n');
+        sb.append("System prompt:\n");
+        sb.append(systemPrompt != null && !systemPrompt.trim().isEmpty() ? systemPrompt.trim() : "(none)");
+        return sb.toString();
     }
 
     // =========================================================================
