@@ -31,6 +31,7 @@ public class HeadlessRiderSubapp extends Subapp implements DS_SingleRowCfg {
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
     private final Map<String, HeadlessRiderFrame> openFrames = new HashMap<>();
+    private final Map<String, ClaudeCodeUiFrame> openCcFrames = new HashMap<>();
     private int nextDisplayNumber = 1;
 
     private static final String CHATS_DIR = "data_runtime/headless_rider_chats";
@@ -309,6 +310,12 @@ public class HeadlessRiderSubapp extends Subapp implements DS_SingleRowCfg {
                 openFrames.remove(frame.getFrameUuid());
             }
         }
+        for (ClaudeCodeUiFrame frame : new ArrayList<>(openCcFrames.values())) {
+            if (dir.equals(frame.getWorkingDirectory())) {
+                app.removeFrame(frame);
+                openCcFrames.remove(frame.getFrameUuid());
+            }
+        }
 
         // Remove from index, get file names
         java.util.List<String> removedFiles = sessionIndex.removeDirectory(dir);
@@ -353,11 +360,11 @@ public class HeadlessRiderSubapp extends Subapp implements DS_SingleRowCfg {
         }
     }
 
-    public HeadlessRiderFrame createNew() {
+    public ContentFrame createNew() {
         return createNew(app.getWorkingDirectory());
     }
 
-    public HeadlessRiderFrame createNew(Path defaultDirectory) {
+    public ContentFrame createNew(Path defaultDirectory) {
         String defaultPromptName = sessionIndex != null
                 ? sessionIndex.getDefaultPrompt(defaultDirectory.toString()) : null;
         String defaultInitialPrompt = sessionIndex != null
@@ -370,38 +377,63 @@ public class HeadlessRiderSubapp extends Subapp implements DS_SingleRowCfg {
 
         String uuid = UUID.randomUUID().toString();
         int displayNum = nextDisplayNumber++;
+        SessionKind kind = dialog.getSessionKind();
+        String wd = dialog.getWorkingDirectory().toString();
+        List<String> seedDirs = sessionIndex != null ? sessionIndex.getDefaultMcpDirs(wd) : null;
 
-        HeadlessRiderFrame frame = new HeadlessRiderFrame(this);
-        frame.setFrameUuid(uuid);
-        frame.setDisplayNumber(displayNum);
-        frame.setChatName(dialog.getName());
-        frame.setWorkingDirectory(dialog.getWorkingDirectory().toString());
-        frame.setSystemPrompt(dialog.getSystemPrompt());
-        frame.setInitialPrompt(dialog.getInitialPrompt());
-        frame.setModel(dialog.getModel());
-        if (sessionIndex != null) {
-            frame.setDefaultMcpDirsToSeed(
-                    sessionIndex.getDefaultMcpDirs(dialog.getWorkingDirectory().toString()));
+        ContentFrame frame;
+        if (kind == SessionKind.CC_UI) {
+            ClaudeCodeUiFrame f = new ClaudeCodeUiFrame(this);
+            f.setFrameUuid(uuid);
+            f.setDisplayNumber(displayNum);
+            f.setChatName(dialog.getName());
+            f.setWorkingDirectory(wd);
+            f.setSystemPrompt(dialog.getSystemPrompt());
+            f.setInitialPrompt(dialog.getInitialPrompt());
+            f.setModel(dialog.getModel());
+            f.setAppendSystemPrompt(dialog.getAppendSystemPrompt());
+            f.setDefaultMcpDirsToSeed(seedDirs);
+            f.createContent();
+            openCcFrames.put(uuid, f);
+            frame = f;
+        } else {
+            HeadlessRiderFrame f = new HeadlessRiderFrame(this);
+            f.setFrameUuid(uuid);
+            f.setDisplayNumber(displayNum);
+            f.setChatName(dialog.getName());
+            f.setWorkingDirectory(wd);
+            f.setSystemPrompt(dialog.getSystemPrompt());
+            f.setInitialPrompt(dialog.getInitialPrompt());
+            f.setModel(dialog.getModel());
+            f.setAppendSystemPrompt(dialog.getAppendSystemPrompt());
+            f.setDefaultMcpDirsToSeed(seedDirs);
+            f.createContent();
+            openFrames.put(uuid, f);
+            frame = f;
         }
-        frame.createContent();
 
-        openFrames.put(uuid, frame);
         app.route(frame, PanelName.CENTER_RIGHT);
 
         // Register in session index
         if (sessionIndex != null) {
-            sessionIndex.addSession(uuid, dialog.getName(),
-                    dialog.getWorkingDirectory().toString(),
+            sessionIndex.addSession(uuid, dialog.getName(), wd,
                     java.time.LocalDateTime.now().format(Globals.TIMESTAMP_FORMAT),
-                    frame.getSessionFileName(),
+                    getSessionFileName(frame),
                     dialog.getSystemPrompt(),
                     dialog.getInitialPrompt(),
-                    dialog.getModel());
+                    dialog.getModel(),
+                    kind.key);
             sessionListFrame.refresh();
         }
 
-        log.info("Created '{}' (uuid={}, wd={})", dialog.getName(), uuid, dialog.getWorkingDirectory());
+        log.info("Created '{}' kind={} (uuid={}, wd={})", dialog.getName(), kind, uuid, wd);
         return frame;
+    }
+
+    private static String getSessionFileName(ContentFrame frame) {
+        if (frame instanceof HeadlessRiderFrame hr) return hr.getSessionFileName();
+        if (frame instanceof ClaudeCodeUiFrame cc) return cc.getSessionFileName();
+        return null;
     }
 
     static final Path DEFAULT_CHAT_DIR = Path.of("C:\\Users\\dsodo\\project\\2026\\headless_rider_chats\\hr_default");
@@ -505,16 +537,31 @@ public class HeadlessRiderSubapp extends Subapp implements DS_SingleRowCfg {
         }
     }
 
+    /** Open with the session's stored (created-as) runner — the double-click default. */
     public void openSession(String sessionId) {
-        // Already open — activate
-        HeadlessRiderFrame existing = openFrames.get(sessionId);
-        if (existing != null) {
-            app.activate(existing);
+        SessionIndex.SessionEntry entry = sessionIndex != null
+                ? sessionIndex.findBySessionId(sessionId) : null;
+        SessionKind kind = entry != null ? SessionKind.fromKey(entry.kind) : SessionKind.HR;
+        openSession(sessionId, kind);
+    }
+
+    /** Open with an explicitly chosen runner (the "Open with ..." context-menu items). */
+    public void openSession(String sessionId, SessionKind kind) {
+        // Already open in either runner — activate. (One Claude session id must not run
+        // in two live processes at once, so we never open a second runner for it.)
+        HeadlessRiderFrame existingHr = openFrames.get(sessionId);
+        if (existingHr != null) {
+            app.activate(existingHr);
+            return;
+        }
+        ClaudeCodeUiFrame existingCc = openCcFrames.get(sessionId);
+        if (existingCc != null) {
+            app.activate(existingCc);
             return;
         }
 
-        // Look up in index
-        SessionIndex.SessionEntry entry = sessionIndex.findBySessionId(sessionId);
+        SessionIndex.SessionEntry entry = sessionIndex != null
+                ? sessionIndex.findBySessionId(sessionId) : null;
         if (entry == null) {
             log.warn("Session not found in index: {}", sessionId);
             return;
@@ -522,21 +569,56 @@ public class HeadlessRiderSubapp extends Subapp implements DS_SingleRowCfg {
 
         int displayNum = nextDisplayNumber++;
 
-        HeadlessRiderFrame frame = new HeadlessRiderFrame(this);
-        frame.setFrameUuid(entry.sessionId);
-        frame.setDisplayNumber(displayNum);
-        frame.setChatName(entry.chatName);
-        frame.setWorkingDirectory(entry.workingDirectory);
-        frame.createContent();
-
-        openFrames.put(entry.sessionId, frame);
-        app.route(frame, PanelName.CENTER_RIGHT);
-
-        log.info("Opened session '{}' (uuid={})", entry.chatName, entry.sessionId);
+        if (kind == SessionKind.CC_UI) {
+            ClaudeCodeUiFrame frame = new ClaudeCodeUiFrame(this);
+            frame.setFrameUuid(entry.sessionId);
+            frame.setDisplayNumber(displayNum);
+            frame.setChatName(entry.chatName);
+            frame.setWorkingDirectory(entry.workingDirectory);
+            frame.createContent();
+            openCcFrames.put(entry.sessionId, frame);
+            app.route(frame, PanelName.CENTER_RIGHT);
+            log.info("Opened CC UI session '{}' (uuid={})", entry.chatName, entry.sessionId);
+        } else {
+            HeadlessRiderFrame frame = new HeadlessRiderFrame(this);
+            frame.setFrameUuid(entry.sessionId);
+            frame.setDisplayNumber(displayNum);
+            frame.setChatName(entry.chatName);
+            frame.setWorkingDirectory(entry.workingDirectory);
+            frame.createContent();
+            openFrames.put(entry.sessionId, frame);
+            app.route(frame, PanelName.CENTER_RIGHT);
+            log.info("Opened session '{}' (uuid={})", entry.chatName, entry.sessionId);
+        }
     }
 
     @Override
     public ContentFrame getOrCreateFrame(String frameClassName, ObjectNode suffix) {
+        if (frameClassName.equals(ClaudeCodeUiFrame.class.getName())) {
+            String uuid = suffix.has("frameUuid") ? suffix.get("frameUuid").asText() : null;
+            if (uuid == null) {
+                uuid = UUID.randomUUID().toString();
+            }
+
+            ClaudeCodeUiFrame existing = openCcFrames.get(uuid);
+            if (existing != null) {
+                return existing;
+            }
+
+            int displayNum = nextDisplayNumber++;
+
+            ClaudeCodeUiFrame frame = new ClaudeCodeUiFrame(this);
+            frame.setFrameUuid(uuid);
+            frame.setDisplayNumber(displayNum);
+            frame.loadFromNode(suffix, null);
+            frame.createContent();
+
+            openCcFrames.put(uuid, frame);
+
+            log.info("Restored CC UI #{} (uuid={})", displayNum, uuid);
+            return frame;
+        }
+
         if (!frameClassName.equals(HeadlessRiderFrame.class.getName())) {
             return super.getOrCreateFrame(frameClassName, suffix);
         }
@@ -570,6 +652,9 @@ public class HeadlessRiderSubapp extends Subapp implements DS_SingleRowCfg {
         if (frame instanceof HeadlessRiderFrame hrf) {
             openFrames.remove(hrf.getFrameUuid());
             log.debug("Closed Chat #{} (uuid={})", hrf.getDisplayNumber(), hrf.getFrameUuid());
+        } else if (frame instanceof ClaudeCodeUiFrame ccf) {
+            openCcFrames.remove(ccf.getFrameUuid());
+            log.debug("Closed CC UI #{} (uuid={})", ccf.getDisplayNumber(), ccf.getFrameUuid());
         }
     }
 
@@ -600,9 +685,9 @@ public class HeadlessRiderSubapp extends Subapp implements DS_SingleRowCfg {
      * Must be called on the SWT thread.
      */
     public void createNewAndSend(String message) {
-        HeadlessRiderFrame frame = createNew();
-        if (frame != null) {
-            frame.sendExternalMessage(message);
+        ContentFrame frame = createNew();
+        if (frame instanceof HeadlessRiderFrame hr) {
+            hr.sendExternalMessage(message);
         }
     }
 
@@ -624,6 +709,11 @@ public class HeadlessRiderSubapp extends Subapp implements DS_SingleRowCfg {
             app.removeFrame(frame);
         }
         openFrames.clear();
+
+        for (ClaudeCodeUiFrame frame : new ArrayList<>(openCcFrames.values())) {
+            app.removeFrame(frame);
+        }
+        openCcFrames.clear();
 
         if (addinServer != null) {
             addinServer.stop();

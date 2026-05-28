@@ -51,6 +51,9 @@ public class ClaudeCodeSession {
     private volatile boolean busy;
     private boolean firstSend;
 
+    /** When true, append the system prompt to CC's default instead of replacing it. */
+    private boolean appendSystemPrompt;
+
     /**
      * Callbacks for a single execution. All fire on the reader thread.
      */
@@ -123,6 +126,10 @@ public class ClaudeCodeSession {
 
     public boolean isBusy() {
         return busy;
+    }
+
+    public void setAppendSystemPrompt(boolean appendSystemPrompt) {
+        this.appendSystemPrompt = appendSystemPrompt;
     }
 
     /**
@@ -255,7 +262,7 @@ public class ClaudeCodeSession {
                     log.error("Failed to write system prompt file: {}", promptFile, e);
                 }
             }
-            cmd.add("--system-prompt-file");
+            cmd.add(appendSystemPrompt ? "--append-system-prompt-file" : "--system-prompt-file");
             cmd.add(promptFile.toString());
         }
 

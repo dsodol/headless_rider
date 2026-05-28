@@ -98,6 +98,18 @@ public class SessionListFrame extends SingletonFrame {
             String sessionId = item != null ? (String) item.getData("sessionId") : null;
             String dir = item != null ? (String) item.getData("dir") : null;
 
+            // "Open with ..." — only on session items; pick the runner explicitly.
+            if (sessionId != null) {
+                String capturedOpenId = sessionId;
+                MenuItem openHrItem = new MenuItem(menu, SWT.PUSH);
+                openHrItem.setText("Open with HR frame");
+                openHrItem.addListener(SWT.Selection, ev -> subapp.openSession(capturedOpenId, SessionKind.HR));
+
+                MenuItem openCcItem = new MenuItem(menu, SWT.PUSH);
+                openCcItem.setText("Open with CC UI frame");
+                openCcItem.addListener(SWT.Selection, ev -> subapp.openSession(capturedOpenId, SessionKind.CC_UI));
+            }
+
             // "Rename..." — only on session items
             if (sessionId != null) {
                 MenuItem renameItem = new MenuItem(menu, SWT.PUSH);

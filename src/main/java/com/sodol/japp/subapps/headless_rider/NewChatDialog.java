@@ -9,6 +9,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
+import java.util.function.BooleanSupplier;
 
 /**
  * Dialog for creating a new chat. Captures chat name, working directory, and system prompt.
@@ -26,6 +27,8 @@ public class NewChatDialog {
     private String systemPrompt;
     private String initialPrompt;
     private String model;
+    private boolean appendSystemPrompt;
+    private SessionKind sessionKind = SessionKind.HR;
     private boolean ok;
 
     public NewChatDialog(Shell parentShell, Path defaultDirectory,
@@ -162,6 +165,14 @@ public class NewChatDialog {
         for (String m : models) modelCombo.add(m);
         modelCombo.select(0); // opus default
 
+        // System prompt mode
+        new Label(shell, SWT.NONE); // spacer
+        Button appendCheck = new Button(shell, SWT.CHECK);
+        appendCheck.setText("Append to Claude Code default system prompt (default: replace)");
+        GridData appendData = new GridData(SWT.FILL, SWT.CENTER, true, false);
+        appendData.horizontalSpan = 2;
+        appendCheck.setLayoutData(appendData);
+
         // Buttons
         new Label(shell, SWT.NONE); // spacer
 
@@ -169,23 +180,22 @@ public class NewChatDialog {
         GridData buttonBarData = new GridData(SWT.RIGHT, SWT.CENTER, false, false);
         buttonBarData.horizontalSpan = 2;
         buttonBar.setLayoutData(buttonBarData);
-        buttonBar.setLayout(new GridLayout(2, true));
+        buttonBar.setLayout(new GridLayout(3, true));
 
-        Button okButton = new Button(buttonBar, SWT.PUSH);
-        okButton.setText("OK");
-        okButton.setLayoutData(new GridData(SWT.FILL, SWT.CENTER, true, false));
-        okButton.addListener(SWT.Selection, e -> {
+        // Shared validation + field capture; returns false (and focuses the offending
+        // field) when invalid. Each kind button differs only in the SessionKind it sets.
+        BooleanSupplier capture = () -> {
             String n = nameText.getText().trim();
             String d = dirText.getText().trim();
 
             if (n.isEmpty()) {
                 nameText.setFocus();
-                return;
+                return false;
             }
 
             if (d.isEmpty() || !Files.isDirectory(Path.of(d))) {
                 dirText.setFocus();
-                return;
+                return false;
             }
 
             name = n;
@@ -193,8 +203,30 @@ public class NewChatDialog {
             systemPrompt = promptText.getText().trim();
             initialPrompt = initialPromptText.getText().trim();
             model = modelCombo.getText();
-            ok = true;
-            shell.dispose();
+            appendSystemPrompt = appendCheck.getSelection();
+            return true;
+        };
+
+        Button hrButton = new Button(buttonBar, SWT.PUSH);
+        hrButton.setText("HR Session");
+        hrButton.setLayoutData(new GridData(SWT.FILL, SWT.CENTER, true, false));
+        hrButton.addListener(SWT.Selection, e -> {
+            if (capture.getAsBoolean()) {
+                sessionKind = SessionKind.HR;
+                ok = true;
+                shell.dispose();
+            }
+        });
+
+        Button ccButton = new Button(buttonBar, SWT.PUSH);
+        ccButton.setText("CC UI Session");
+        ccButton.setLayoutData(new GridData(SWT.FILL, SWT.CENTER, true, false));
+        ccButton.addListener(SWT.Selection, e -> {
+            if (capture.getAsBoolean()) {
+                sessionKind = SessionKind.CC_UI;
+                ok = true;
+                shell.dispose();
+            }
         });
 
         Button cancelButton = new Button(buttonBar, SWT.PUSH);
@@ -205,7 +237,7 @@ public class NewChatDialog {
             shell.dispose();
         });
 
-        shell.setDefaultButton(okButton);
+        shell.setDefaultButton(hrButton);
         shell.pack();
         shell.setMinimumSize(450, shell.getSize().y);
         shell.setSize(450, shell.getSize().y);
@@ -247,6 +279,16 @@ public class NewChatDialog {
 
     public String getModel() {
         return model;
+    }
+
+    /** True if the system prompt should append to Claude Code's default (else replace). */
+    public boolean getAppendSystemPrompt() {
+        return appendSystemPrompt;
+    }
+
+    /** Which runner the user chose ("HR Session" vs "CC UI Session" button). */
+    public SessionKind getSessionKind() {
+        return sessionKind;
     }
 
     private static String shortDirName(String path) {

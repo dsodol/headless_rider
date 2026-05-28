@@ -1,0 +1,469 @@
+package com.sodol.japp.subapps.headless_rider;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.sodol.japp.core.ContentFrame;
+import com.sodol.japp.core.FrameStateTransition;
+import com.sodol.japp.core.Globals;
+import com.sodol.japp.core.PanelName;
+import com.sodol.japp.core.Subapp;
+import com.sodol.japp.core.cfg.DS_ORM;
+import com.sodol.japp.core.cfg.DS_SingleRowCfg;
+import com.sodol.japp.subapps.terminal.TerminalControl;
+import org.eclipse.swt.SWT;
+import org.eclipse.swt.custom.CTabFolder;
+import org.eclipse.swt.custom.CTabItem;
+import org.eclipse.swt.layout.GridData;
+import org.eclipse.swt.layout.GridLayout;
+import org.eclipse.swt.widgets.Button;
+import org.eclipse.swt.widgets.Composite;
+import org.eclipse.swt.widgets.DirectoryDialog;
+import org.eclipse.swt.widgets.Label;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import java.io.IOException;
+import java.lang.invoke.MethodHandles;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
+import java.time.LocalDateTime;
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * A session frame that runs Claude Code <em>interactively</em> in a real terminal
+ * (Windows ConPTY) — the native CC TUI embedded in the HeadlessRider shell.
+ *
+ * <p>Sibling to {@link HeadlessRiderFrame}: it reuses the same project-management
+ * surface (working directory, model, permission mode, MCP sandbox dirs, system prompt,
+ * the chat DB / session list, per-project defaults) but the execution backend is the
+ * interactive {@code claude} process rather than the headless {@link ClaudeCodeSession}
+ * ({@code claude --print}). We do <em>not</em> track/parse/replay the conversation — the
+ * TUI shows it, and {@code --resume} replays Claude Code's own transcript.</p>
+ *
+ * <p>The session file holds only a header (no NDJSON message lines), so rename /
+ * remove-directory / index-rebuild keep working. Both runners drive Claude Code with
+ * the same {@code --session-id}/{@code --resume <uuid>}, so a session created here can
+ * be reopened with {@link HeadlessRiderFrame} and vice versa.</p>
+ */
+public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
+    private static final Logger log = LoggerFactory.getLogger(MethodHandles.lookup().lookupClass());
+    private static final ObjectMapper mapper = new ObjectMapper();
+
+    private static final String CHATS_DIR = "data_runtime/headless_rider_chats";
+    private static final String DEFAULT_MODEL = "opus[1m]";
+    private static final String DEFAULT_PERMISSION_MODE = "acceptEdits";
+
+    // Persisted via the base ContentFrame @DS_ORM suffix mechanism (restore-by-uuid).
+    @DS_ORM protected String frameUuid;
+    @DS_ORM protected int displayNumber;
+    @DS_ORM protected String chatName;
+    @DS_ORM protected String workingDirectory;
+
+    // Launch configuration — restored from the session-file header, not @DS_ORM.
+    private String systemPrompt;
+    private String initialPrompt;
+    private String model = DEFAULT_MODEL;
+    private String permissionMode = DEFAULT_PERMISSION_MODE;
+    private boolean appendSystemPrompt; // false = replace (--system-prompt-file)
+
+    private Path sessionFile;
+    private SessionMcpConfig mcpConfig;
+    private Path mcpConfigFile;
+    private Path mcpCliConfigFile;
+    private TerminalControl terminal;
+    private org.eclipse.swt.widgets.List dirList;
+    private List<String> defaultMcpDirsToSeed;
+
+    public ClaudeCodeUiFrame(Subapp owner) {
+        super(owner);
+    }
+
+    public String getFrameUuid() { return frameUuid; }
+    public void setFrameUuid(String frameUuid) { this.frameUuid = frameUuid; }
+    public int getDisplayNumber() { return displayNumber; }
+    public void setDisplayNumber(int displayNumber) { this.displayNumber = displayNumber; }
+    public String getChatName() { return chatName; }
+    public void setChatName(String chatName) {
+        this.chatName = chatName;
+        updateTabText();
+    }
+    public String getWorkingDirectory() { return workingDirectory; }
+    public void setWorkingDirectory(String workingDirectory) { this.workingDirectory = workingDirectory; }
+    public String getSessionFileName() { return sessionFile != null ? sessionFile.getFileName().toString() : null; }
+    public void setSystemPrompt(String systemPrompt) { this.systemPrompt = systemPrompt; }
+    public void setInitialPrompt(String initialPrompt) { this.initialPrompt = initialPrompt; }
+    public void setModel(String model) { this.model = model; }
+    public void setPermissionMode(String permissionMode) { this.permissionMode = permissionMode; }
+    public void setAppendSystemPrompt(boolean appendSystemPrompt) { this.appendSystemPrompt = appendSystemPrompt; }
+    public void setDefaultMcpDirsToSeed(List<String> dirs) { this.defaultMcpDirsToSeed = dirs; }
+
+    @Override
+    public String getTitle() {
+        return "#" + displayNumber + " " + (chatName != null ? chatName : "Claude") + " [cc]";
+    }
+
+    @Override
+    public PanelName getDefaultPanel() {
+        return PanelName.CENTER_RIGHT;
+    }
+
+    @Override
+    public void createContent() {
+        GridLayout layout = new GridLayout(1, false);
+        layout.marginWidth = 0;
+        layout.marginHeight = 0;
+        layout.verticalSpacing = 0;
+        setLayout(layout);
+
+        Path wd = workingDirectory != null ? Path.of(workingDirectory) : getApp().getWorkingDirectory();
+        Path chatsDir = getApp().getWorkingDirectory().resolve(CHATS_DIR);
+
+        // Resume iff the session file already exists (it is created together with the
+        // first launch, so its presence on a later open means we launched before).
+        Path resolved = resolveSessionFile(chatsDir, frameUuid);
+        boolean resume;
+        if (resolved != null && Files.exists(resolved)) {
+            sessionFile = resolved;
+            resume = true;
+            restoreFromHeader();
+        } else {
+            sessionFile = createSessionFile(chatsDir);
+            resume = false;
+        }
+
+        // MCP config — same scheme as HeadlessRiderFrame ({uuid}_mcp.json + {uuid}_cli_mcp.json).
+        mcpConfigFile = mcpConfigPathFromSession(sessionFile);
+        mcpConfig = SessionMcpConfig.load(mcpConfigFile);
+
+        if (defaultMcpDirsToSeed != null && !defaultMcpDirsToSeed.isEmpty() && mcpConfig.getDirs().isEmpty()) {
+            mcpConfig.getDirs().addAll(defaultMcpDirsToSeed);
+            mcpConfig.save(mcpConfigFile);
+        }
+
+        String wdStr = wd.toString();
+        if (!mcpConfig.getDirs().contains(wdStr)) {
+            mcpConfig.getDirs().add(0, wdStr);
+            mcpConfig.save(mcpConfigFile);
+        }
+
+        HeadlessRiderSubapp hrSubapp = (HeadlessRiderSubapp) getOwnerSubapp();
+        hrSubapp.createSessionContext(frameUuid, wdStr, mcpConfig.getDirs());
+        mcpCliConfigFile = writeMcpCliConfig(sessionFile, hrSubapp.getMcpPort(), frameUuid);
+
+        // Toolbar — read-only labels (interactive flags are fixed at launch).
+        Composite toolbar = new Composite(this, SWT.BORDER);
+        toolbar.setLayout(new GridLayout(3, false));
+        toolbar.setLayoutData(new GridData(SWT.FILL, SWT.TOP, true, false));
+
+        Label wdLabel = new Label(toolbar, SWT.NONE);
+        wdLabel.setText(wdStr);
+        wdLabel.setLayoutData(new GridData(SWT.FILL, SWT.CENTER, true, false));
+
+        Label modelLabel = new Label(toolbar, SWT.NONE);
+        modelLabel.setText(model);
+
+        Label pmLabel = new Label(toolbar, SWT.NONE);
+        pmLabel.setText(permissionMode);
+
+        // Tabs: live terminal + MCP-directory editor.
+        CTabFolder tabFolder = new CTabFolder(this, SWT.TOP);
+        tabFolder.setSimple(true);
+        tabFolder.setLayoutData(new GridData(SWT.FILL, SWT.FILL, true, true));
+
+        CTabItem termTab = new CTabItem(tabFolder, SWT.NONE);
+        termTab.setText("Terminal");
+        String command = buildCommand(resume);
+        log.info("CC UI #{} launch: {}", displayNumber, command);
+        terminal = new TerminalControl(tabFolder, getApp(), command, wd);
+        termTab.setControl(terminal);
+
+        CTabItem propsTab = new CTabItem(tabFolder, SWT.NONE);
+        propsTab.setText("Properties");
+        Composite props = new Composite(tabFolder, SWT.NONE);
+        propsTab.setControl(props);
+        GridLayout propsLayout = new GridLayout(2, false);
+        propsLayout.marginWidth = 8;
+        propsLayout.marginHeight = 8;
+        props.setLayout(propsLayout);
+
+        Label dirsLabel = new Label(props, SWT.NONE);
+        dirsLabel.setText("MCP Directories:");
+        GridData dirsLabelData = new GridData(SWT.LEFT, SWT.TOP, false, false);
+        dirsLabelData.horizontalSpan = 2;
+        dirsLabel.setLayoutData(dirsLabelData);
+
+        dirList = new org.eclipse.swt.widgets.List(props, SWT.BORDER | SWT.V_SCROLL | SWT.MULTI);
+        dirList.setLayoutData(new GridData(SWT.FILL, SWT.FILL, true, true));
+
+        Composite dirButtons = new Composite(props, SWT.NONE);
+        dirButtons.setLayout(new GridLayout(1, true));
+        dirButtons.setLayoutData(new GridData(SWT.LEFT, SWT.TOP, false, false));
+
+        Button addDirButton = new Button(dirButtons, SWT.PUSH);
+        addDirButton.setText("Add...");
+        addDirButton.setLayoutData(new GridData(SWT.FILL, SWT.TOP, true, false));
+        addDirButton.addListener(SWT.Selection, e -> {
+            DirectoryDialog dd = new DirectoryDialog(getShell());
+            dd.setMessage("Select directory for MCP access");
+            String selected = dd.open();
+            if (selected != null) {
+                addMcpDir(selected);
+            }
+        });
+
+        Button removeDirButton = new Button(dirButtons, SWT.PUSH);
+        removeDirButton.setText("Remove");
+        removeDirButton.setLayoutData(new GridData(SWT.FILL, SWT.TOP, true, false));
+        removeDirButton.addListener(SWT.Selection, e -> {
+            int[] selection = dirList.getSelectionIndices();
+            if (selection.length > 0) {
+                // Never remove the working directory (index 0).
+                for (int i = selection.length - 1; i >= 0; i--) {
+                    if (selection[i] > 0) {
+                        dirList.remove(selection[i]);
+                    }
+                }
+                saveMcpDirs();
+                recreateSessionContext();
+            }
+        });
+
+        populateDirList();
+        tabFolder.setSelection(0);
+
+        // Start the command once the control is laid out.
+        terminal.start();
+
+        // Record that this session's Claude id has been launched. Keeps the file at
+        // >1 line so HeadlessRiderFrame (which resumes only when the file has more than
+        // a header) will --resume this same session if opened with the HR runner.
+        if (!resume) {
+            appendLaunchMarker();
+        }
+    }
+
+    private void appendLaunchMarker() {
+        if (sessionFile == null) return;
+        try {
+            Files.writeString(sessionFile, "{\"type\":\"launched\"}\n", StandardCharsets.UTF_8,
+                    StandardOpenOption.CREATE, StandardOpenOption.APPEND);
+        } catch (Exception e) {
+            log.warn("Failed to append launch marker to {}", sessionFile, e);
+        }
+    }
+
+    // =========================================================================
+    // Command construction
+    // =========================================================================
+
+    /**
+     * Build the single Windows command line for the interactive {@code claude}.
+     * Interactive mode drops the headless-only flags (--print, --output-format,
+     * --verbose, --include-partial-messages, --permission-prompt-tool).
+     */
+    private String buildCommand(boolean resume) {
+        StringBuilder cmd = new StringBuilder("claude");
+
+        if (model != null && !model.isEmpty()) {
+            cmd.append(" --model ").append(model);
+        }
+        if (permissionMode != null && !permissionMode.isEmpty() && !"default".equals(permissionMode)) {
+            cmd.append(" --permission-mode ").append(permissionMode);
+        }
+        if (resume) {
+            cmd.append(" --resume ").append(frameUuid);
+        } else {
+            cmd.append(" --session-id ").append(frameUuid);
+        }
+        if (mcpCliConfigFile != null) {
+            cmd.append(" --mcp-config ").append(q(mcpCliConfigFile.toString()));
+            cmd.append(" --strict-mcp-config");
+        }
+
+        if (systemPrompt != null && !systemPrompt.trim().isEmpty()) {
+            Path promptFile = sessionFile.resolveSibling(sessionFile.getFileName() + "_sysprompt.txt");
+            if (!Files.exists(promptFile)) {
+                try {
+                    Files.writeString(promptFile, systemPrompt.trim(), StandardCharsets.UTF_8);
+                } catch (Exception e) {
+                    log.error("Failed to write system prompt file: {}", promptFile, e);
+                }
+            }
+            cmd.append(appendSystemPrompt ? " --append-system-prompt-file " : " --system-prompt-file ");
+            cmd.append(q(promptFile.toString()));
+        }
+
+        // Initial prompt as the positional arg — only on first launch, so reopening
+        // (--resume) doesn't re-send it. Note: best for single-line prompts.
+        if (!resume && initialPrompt != null && !initialPrompt.trim().isEmpty()) {
+            cmd.append(" ").append(q(initialPrompt.trim()));
+        }
+
+        return cmd.toString();
+    }
+
+    /** Quote an argument for CreateProcessW (double-quote, escaping embedded quotes). */
+    private static String q(String s) {
+        return "\"" + s.replace("\"", "\\\"") + "\"";
+    }
+
+    // =========================================================================
+    // Session file (header only — no message tracking)
+    // =========================================================================
+
+    private Path resolveSessionFile(Path chatsDir, String uuid) {
+        if (uuid == null || !Files.isDirectory(chatsDir)) return null;
+        String fileUuid = uuid.replace('-', '_');
+        try (var stream = Files.list(chatsDir)) {
+            return stream
+                    .filter(p -> {
+                        String name = p.getFileName().toString();
+                        return name.endsWith("_" + fileUuid + ".json")
+                                || name.endsWith("_" + uuid + ".json"); // backwards compat
+                    })
+                    .findFirst()
+                    .orElse(null);
+        } catch (IOException e) {
+            log.error("Failed to scan chats dir: {}", chatsDir, e);
+            return null;
+        }
+    }
+
+    private Path createSessionFile(Path chatsDir) {
+        try {
+            Files.createDirectories(chatsDir);
+            String timestamp = LocalDateTime.now().format(Globals.FILENAME_TIMESTAMP_FORMAT);
+            String fileUuid = frameUuid.replace('-', '_');
+            Path file = chatsDir.resolve(timestamp + "_" + fileUuid + ".json");
+            ObjectNode header = mapper.createObjectNode()
+                    .put("sessionId", frameUuid)
+                    .put("chatName", chatName)
+                    .put("workingDirectory", workingDirectory)
+                    .put("createdAt", LocalDateTime.now().format(Globals.TIMESTAMP_FORMAT))
+                    .put("kind", SessionKind.CC_UI.key);
+            if (systemPrompt != null) header.put("systemPrompt", systemPrompt);
+            if (initialPrompt != null) header.put("initialPrompt", initialPrompt);
+            if (model != null) header.put("model", model);
+            if (permissionMode != null) header.put("permissionMode", permissionMode);
+            header.put("appendSystemPrompt", appendSystemPrompt);
+            Files.writeString(file, mapper.writeValueAsString(header) + "\n", StandardCharsets.UTF_8);
+            log.info("Created CC UI session file: {}", file);
+            return file;
+        } catch (Exception e) {
+            log.error("Failed to create CC UI session file", e);
+            return null;
+        }
+    }
+
+    private void restoreFromHeader() {
+        try {
+            List<String> lines = Files.readAllLines(sessionFile, StandardCharsets.UTF_8);
+            if (lines.isEmpty()) return;
+            JsonNode h = mapper.readTree(lines.get(0));
+            if (chatName == null) chatName = h.path("chatName").asText(null);
+            if (workingDirectory == null) workingDirectory = h.path("workingDirectory").asText(null);
+            if (systemPrompt == null) systemPrompt = h.path("systemPrompt").asText(null);
+            if (initialPrompt == null) initialPrompt = h.path("initialPrompt").asText(null);
+            String m = h.path("model").asText(null);
+            if (m != null) model = m;
+            String pm = h.path("permissionMode").asText(null);
+            if (pm != null) permissionMode = pm;
+            appendSystemPrompt = h.path("appendSystemPrompt").asBoolean(appendSystemPrompt);
+        } catch (Exception e) {
+            log.error("Failed to read CC UI session header: {}", sessionFile, e);
+        }
+    }
+
+    // =========================================================================
+    // MCP config (per-session sandbox; same wiring as HeadlessRiderFrame)
+    // =========================================================================
+
+    private void addMcpDir(String dir) {
+        if (mcpConfig.getDirs().contains(dir)) return;
+        mcpConfig.getDirs().add(dir);
+        mcpConfig.save(mcpConfigFile);
+        dirList.add(dir);
+        recreateSessionContext();
+    }
+
+    private void saveMcpDirs() {
+        List<String> dirs = new ArrayList<>();
+        for (String item : dirList.getItems()) {
+            dirs.add(item);
+        }
+        mcpConfig.setDirs(dirs);
+        mcpConfig.save(mcpConfigFile);
+    }
+
+    private void populateDirList() {
+        if (dirList == null || dirList.isDisposed()) return;
+        dirList.removeAll();
+        for (String dir : mcpConfig.getDirs()) {
+            dirList.add(dir);
+        }
+    }
+
+    private void recreateSessionContext() {
+        HeadlessRiderSubapp hrSubapp = (HeadlessRiderSubapp) getOwnerSubapp();
+        String wdStr = workingDirectory != null ? workingDirectory : getApp().getWorkingDirectory().toString();
+        hrSubapp.createSessionContext(frameUuid, wdStr, mcpConfig.getDirs());
+    }
+
+    private Path mcpConfigPathFromSession(Path sessionFilePath) {
+        if (sessionFilePath == null) return null;
+        String name = sessionFilePath.getFileName().toString();
+        String mcpName = name.replaceFirst("\\.json$", "_mcp.json");
+        return sessionFilePath.getParent().resolve(mcpName);
+    }
+
+    private Path writeMcpCliConfig(Path sessionFilePath, int port, String uuid) {
+        if (sessionFilePath == null) return null;
+        try {
+            String name = sessionFilePath.getFileName().toString();
+            String cliName = name.replaceFirst("\\.json$", "_cli_mcp.json");
+            Path file = sessionFilePath.getParent().resolve(cliName);
+            String url = "http://localhost:" + port + "/" + uuid + "/mcp";
+            String json = mapper.writerWithDefaultPrettyPrinter().writeValueAsString(
+                    mapper.createObjectNode().set("mcpServers",
+                            mapper.createObjectNode().set("hr-mcp",
+                                    mapper.createObjectNode().put("type", "http").put("url", url))));
+            Files.writeString(file, json, StandardCharsets.UTF_8);
+            log.debug("Wrote CLI MCP config: {}", file);
+            return file;
+        } catch (Exception e) {
+            log.error("Failed to write CLI MCP config", e);
+            return null;
+        }
+    }
+
+    // =========================================================================
+    // Lifecycle
+    // =========================================================================
+
+    @Override
+    public void onFrameStateChanged(FrameStateTransition t) {
+        if (t.becameVisible() && terminal != null && !terminal.isDisposed()) {
+            terminal.focusTerminal();
+        }
+    }
+
+    @Override
+    public void onAppConfigChanged() {
+        if (terminal != null && !terminal.isDisposed()) {
+            terminal.onAppConfigChanged();
+        }
+    }
+
+    @Override
+    public void handleCloseRequest() {
+        log.debug("CC UI frame #{} close requested", displayNumber);
+        if (terminal != null) {
+            terminal.stop();
+        }
+        super.handleCloseRequest();
+    }
+}

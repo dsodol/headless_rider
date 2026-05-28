@@ -42,6 +42,8 @@ public class SessionIndex {
         public String systemPrompt;
         public String initialPrompt;
         public String model;
+        /** Created-as / default-open runner: "headless" (default) or "cc_ui". */
+        public String kind;
     }
 
     public List<SessionEntry> getSessions() {
@@ -201,6 +203,7 @@ public class SessionIndex {
                     entry.systemPrompt = node.path("systemPrompt").asText(null);
                     entry.initialPrompt = node.path("initialPrompt").asText(null);
                     entry.model = node.path("model").asText(null);
+                    entry.kind = node.path("kind").asText(null);
                     sessions.add(entry);
                 }
             }
@@ -274,6 +277,7 @@ public class SessionIndex {
                 if (entry.systemPrompt != null) node.put("systemPrompt", entry.systemPrompt);
                 if (entry.initialPrompt != null) node.put("initialPrompt", entry.initialPrompt);
                 if (entry.model != null) node.put("model", entry.model);
+                if (entry.kind != null && !"headless".equals(entry.kind)) node.put("kind", entry.kind);
             }
 
             ArrayNode projectsArray = root.putArray("projects");
@@ -309,6 +313,13 @@ public class SessionIndex {
     public SessionEntry addSession(String sessionId, String chatName, String workingDirectory,
                                    String createdAt, String fileName, String systemPrompt,
                                    String initialPrompt, String model) {
+        return addSession(sessionId, chatName, workingDirectory, createdAt, fileName,
+                systemPrompt, initialPrompt, model, "headless");
+    }
+
+    public SessionEntry addSession(String sessionId, String chatName, String workingDirectory,
+                                   String createdAt, String fileName, String systemPrompt,
+                                   String initialPrompt, String model, String kind) {
         SessionEntry entry = new SessionEntry();
         entry.sessionId = sessionId;
         entry.chatName = chatName;
@@ -318,6 +329,7 @@ public class SessionIndex {
         entry.systemPrompt = systemPrompt;
         entry.initialPrompt = initialPrompt;
         entry.model = model;
+        entry.kind = kind;
 
         ProjectEntry project = getOrCreateProject(workingDirectory);
         entry.sessionNumber = project.nextSessionNumber;
@@ -409,6 +421,7 @@ public class SessionIndex {
             String systemPrompt = header.path("systemPrompt").asText(null);
             String initialPrompt = header.path("initialPrompt").asText(null);
             String model = header.path("model").asText(null);
+            String kind = header.path("kind").asText(null);
 
             SessionEntry entry = new SessionEntry();
             entry.sessionId = sessionId;
@@ -419,6 +432,7 @@ public class SessionIndex {
             entry.systemPrompt = systemPrompt;
             entry.initialPrompt = initialPrompt;
             entry.model = model;
+            entry.kind = kind;
 
             ProjectEntry project = getOrCreateProject(workingDirectory);
             entry.sessionNumber = project.nextSessionNumber;

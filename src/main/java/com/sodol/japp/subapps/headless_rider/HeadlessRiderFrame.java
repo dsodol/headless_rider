@@ -365,6 +365,7 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
     private String initialPrompt;
     private String model = DEFAULT_MODEL;
     private String permissionMode = DEFAULT_PERMISSION_MODE;
+    private boolean appendSystemPrompt; // false = replace (--system-prompt-file)
     private boolean isNewSession;
     private ClaudeCodeSession session;
     private Path sessionFile;
@@ -420,6 +421,7 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
     public void setModel(String model) { this.model = model; }
     public String getPermissionMode() { return permissionMode; }
     public void setPermissionMode(String permissionMode) { this.permissionMode = permissionMode; }
+    public void setAppendSystemPrompt(boolean appendSystemPrompt) { this.appendSystemPrompt = appendSystemPrompt; }
     public void setDefaultMcpDirsToSeed(List<String> dirs) { this.defaultMcpDirsToSeed = dirs; }
 
     @Override
@@ -468,6 +470,7 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
                     if (headerPm != null) {
                         permissionMode = headerPm;
                     }
+                    appendSystemPrompt = header.path("appendSystemPrompt").asBoolean(appendSystemPrompt);
                 }
             } catch (IOException e) {
                 log.error("Failed to read session file: {}", sessionFile, e);
@@ -480,6 +483,7 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
         }
 
         session = new ClaudeCodeSession(wd, frameUuid, resume, sessionFile);
+        session.setAppendSystemPrompt(appendSystemPrompt);
 
         // MCP config — same name as session file but with _mcp suffix
         mcpConfigFile = mcpConfigPathFromSession(sessionFile);
@@ -1065,6 +1069,7 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
             if (permissionMode != null) {
                 headerNode.put("permissionMode", permissionMode);
             }
+            headerNode.put("appendSystemPrompt", appendSystemPrompt);
             String header = mapper.writeValueAsString(headerNode);
             Files.writeString(file, header + "\n", StandardCharsets.UTF_8);
             log.info("Created session file: {}", file);
