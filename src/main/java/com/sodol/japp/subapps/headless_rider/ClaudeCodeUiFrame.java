@@ -10,7 +10,13 @@ import com.sodol.japp.core.PanelName;
 import com.sodol.japp.core.Subapp;
 import com.sodol.japp.core.cfg.DS_ORM;
 import com.sodol.japp.core.cfg.DS_SingleRowCfg;
+import com.sodol.japp.core.swt.DS_SashForm;
+import com.sodol.japp.shared.Blurb;
+import com.sodol.japp.shared.BlurbDialog;
+import com.sodol.japp.shared.BlurbStore;
+import com.sodol.japp.subapps.default_subapp.snippets.SnippetsFrame;
 import com.sodol.japp.subapps.terminal.TerminalControl;
+import com.sodol.japp.webview2.DS_WebView2;
 import org.eclipse.swt.SWT;
 import org.eclipse.swt.custom.CTabFolder;
 import org.eclipse.swt.custom.CTabItem;
@@ -54,6 +60,7 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
     private static final ObjectMapper mapper = new ObjectMapper();
 
     private static final String CHATS_DIR = "data_runtime/headless_rider_chats";
+    private static final String BLURBS_FILE = "hr_blurbs.json"; // shared with HeadlessRiderFrame
     private static final String DEFAULT_MODEL = "opus[1m]";
     private static final String DEFAULT_PERMISSION_MODE = "acceptEdits";
 
@@ -77,6 +84,14 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
     private TerminalControl terminal;
     private org.eclipse.swt.widgets.List dirList;
     private List<String> defaultMcpDirsToSeed;
+
+    // Transcript tab — read-only view mined from Claude Code's own on-disk JSONL records.
+    private DS_WebView2 transcriptWebView;
+    private Path ccCwd; // the cwd CC was launched in (used to locate its transcript folder)
+
+    // HR-style input area below the tabs; submits into the interactive terminal.
+    private ChatInputAreaWithAttachments inputArea;
+    private CTabFolder tabFolder;
 
     public ClaudeCodeUiFrame(Subapp owner) {
         super(owner);
@@ -120,6 +135,7 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
         setLayout(layout);
 
         Path wd = workingDirectory != null ? Path.of(workingDirectory) : getApp().getWorkingDirectory();
+        ccCwd = wd;
         Path chatsDir = getApp().getWorkingDirectory().resolve(CHATS_DIR);
 
         // Resume iff the session file already exists (it is created together with the
@@ -169,10 +185,13 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
         Label pmLabel = new Label(toolbar, SWT.NONE);
         pmLabel.setText(permissionMode);
 
-        // Tabs: live terminal + MCP-directory editor.
-        CTabFolder tabFolder = new CTabFolder(this, SWT.TOP);
+        // Vertical sash: tabs on top, HR-style input area on the bottom.
+        DS_SashForm sashForm = new DS_SashForm(this, SWT.VERTICAL);
+        sashForm.setLayoutData(new GridData(SWT.FILL, SWT.FILL, true, true));
+
+        // Tabs: live terminal + transcript + MCP-directory editor.
+        tabFolder = new CTabFolder(sashForm, SWT.TOP);
         tabFolder.setSimple(true);
-        tabFolder.setLayoutData(new GridData(SWT.FILL, SWT.FILL, true, true));
 
         CTabItem termTab = new CTabItem(tabFolder, SWT.NONE);
         termTab.setText("Terminal");
@@ -180,6 +199,33 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
         log.info("CC UI #{} launch: {}", displayNumber, command);
         terminal = new TerminalControl(tabFolder, getApp(), command, wd);
         termTab.setControl(terminal);
+
+        // Transcript tab — mined from Claude Code's own JSONL records, rendered with the same
+        // WebView2 surface HeadlessRiderFrame uses for its Messages tab (shared HTML + JS API).
+        CTabItem transcriptTab = new CTabItem(tabFolder, SWT.NONE);
+        transcriptTab.setText("Transcript");
+        Composite transcriptPanel = new Composite(tabFolder, SWT.NONE);
+        transcriptTab.setControl(transcriptPanel);
+        GridLayout transcriptLayout = new GridLayout(1, false);
+        transcriptLayout.marginWidth = 0;
+        transcriptLayout.marginHeight = 0;
+        transcriptLayout.verticalSpacing = 0;
+        transcriptPanel.setLayout(transcriptLayout);
+
+        Composite transcriptBar = new Composite(transcriptPanel, SWT.NONE);
+        transcriptBar.setLayout(new GridLayout(1, false));
+        transcriptBar.setLayoutData(new GridData(SWT.LEFT, SWT.TOP, true, false));
+        Button refreshButton = new Button(transcriptBar, SWT.PUSH);
+        refreshButton.setText("Refresh");
+        refreshButton.addListener(SWT.Selection, e -> refreshTranscript());
+
+        transcriptWebView = new DS_WebView2(transcriptPanel, SWT.NONE, null,
+                getApp().getWorkingDirectory().resolve("data_runtime/webview2_userdata"));
+        transcriptWebView.setLayoutData(new GridData(SWT.FILL, SWT.FILL, true, true));
+        transcriptWebView.onReady(() -> {
+            if (isDisposed() || transcriptWebView.isDisposed()) return;
+            getDisplay().asyncExec(this::refreshTranscript);
+        });
 
         CTabItem propsTab = new CTabItem(tabFolder, SWT.NONE);
         propsTab.setText("Properties");
@@ -245,6 +291,15 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
                 recreateSessionContext();
             }
         });
+
+        // HR-style input area below the tabs. Submitting injects into the interactive
+        // claude TUI with line breaks translated to Ctrl+J (see sendInputToTerminal).
+        inputArea = new ChatInputAreaWithAttachments(sashForm, SWT.NONE, getApp());
+        inputArea.setSendListener(this::sendInputToTerminal);
+        inputArea.setBlurbButtonListener(e -> showBlurbs());
+        // Become the snippets target while the input has focus (same as HeadlessRiderFrame).
+        inputArea.getInputText().addListener(SWT.FocusIn, e -> SnippetsFrame.registerSnippetTarget(this));
+        sashForm.setWeights(new int[]{4, 1});
 
         populateDirList();
         tabFolder.setSelection(0);
@@ -476,6 +531,141 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
     }
 
     // =========================================================================
+    // Transcript (mined from Claude Code's on-disk JSONL records)
+    // =========================================================================
+
+    /**
+     * Reload the transcript: re-navigate to a fresh messages page (clearing the old content),
+     * then replay the mined entries once navigation completes. Re-reading is the refresh model —
+     * the JSONL grows while the live terminal session runs.
+     */
+    private void refreshTranscript() {
+        if (transcriptWebView == null || transcriptWebView.isDisposed()) return;
+        transcriptWebView.navigateToString(HeadlessRiderFrame.buildMessagesHtml(getApp()), () -> {
+            if (isDisposed() || transcriptWebView.isDisposed()) return;
+            renderTranscriptEntries();
+        });
+    }
+
+    private void renderTranscriptEntries() {
+        Path file = CcTranscriptReader.locate(ccCwd, frameUuid);
+        if (file == null) {
+            execTranscript("addMsg('', 'role-assistant', " + HeadlessRiderFrame.toJs(
+                    "No transcript found yet for session " + frameUuid
+                            + ".\nSend a message in the Terminal tab, then click Refresh.") + ")");
+            return;
+        }
+        List<CcTranscriptReader.Entry> entries;
+        try {
+            entries = CcTranscriptReader.parse(file);
+        } catch (IOException e) {
+            log.warn("Failed to read transcript {}", file, e);
+            execTranscript("addMsg('Error:', 'role-error', "
+                    + HeadlessRiderFrame.toJs("Failed to read transcript: " + e.getMessage()) + ")");
+            return;
+        }
+        for (CcTranscriptReader.Entry en : entries) {
+            switch (en.kind()) {
+                case USER -> execTranscript("addMsg('You:', 'role-user', "
+                        + HeadlessRiderFrame.toJs(en.text()) + ")");
+                case ASSISTANT -> execTranscript("addMsgHtml('Claude:', 'role-assistant', "
+                        + HeadlessRiderFrame.toJs(HeadlessRiderFrame.renderMarkdown(en.text())) + ")");
+                case THINKING -> execTranscript("addMsg('Thinking:', 'role-assistant', "
+                        + HeadlessRiderFrame.toJs(en.text()) + ")");
+                case TOOL_USE -> execTranscript("addToolUse("
+                        + HeadlessRiderFrame.toJs(en.toolName()) + ","
+                        + HeadlessRiderFrame.toJs(en.text()) + ","
+                        + HeadlessRiderFrame.toJs(en.toolId()) + ")");
+                case TOOL_RESULT -> execTranscript("addToolResult("
+                        + HeadlessRiderFrame.toJs(en.toolId()) + ","
+                        + HeadlessRiderFrame.toJs(en.text()) + "," + en.isError() + ")");
+                case SUMMARY -> execTranscript("addMsg('Summary:', 'role-assistant', "
+                        + HeadlessRiderFrame.toJs(en.text()) + ", true)");
+            }
+        }
+    }
+
+    private void execTranscript(String script) {
+        if (transcriptWebView != null && !transcriptWebView.isDisposed()) {
+            transcriptWebView.executeScript(script, null);
+        }
+    }
+
+    // =========================================================================
+    // Input area -> interactive terminal
+    // =========================================================================
+
+    /**
+     * Inject the input area's text into the interactive claude TUI. Line breaks are written
+     * as Ctrl+J (LF, 0x0A) — which the TUI inserts as a newline — and a single trailing CR
+     * (0x0D) submits. Without the translation, the first line break would submit the prompt.
+     */
+    private void sendInputToTerminal() {
+        if (terminal == null || terminal.isDisposed() || !terminal.isRunning()) return;
+
+        String text = inputArea.getText();
+        List<Path> files = inputArea.getAttachedFiles();
+        if ((text == null || text.trim().isEmpty()) && files.isEmpty()) return;
+
+        // Combine attachments (file contents) then typed text, mirroring HeadlessRiderFrame.
+        StringBuilder prompt = new StringBuilder();
+        for (Path file : files) {
+            try {
+                String content = Files.readString(file, StandardCharsets.UTF_8);
+                if (!prompt.isEmpty()) prompt.append("\n\n");
+                prompt.append("File: ").append(file.getFileName()).append("\n\n").append(content);
+            } catch (IOException e) {
+                log.error("Failed to read attached file: {}", file, e);
+            }
+        }
+        if (text != null && !text.trim().isEmpty()) {
+            if (!prompt.isEmpty()) prompt.append("\n\n");
+            prompt.append(text);
+        }
+        if (prompt.isEmpty()) return;
+
+        inputArea.clearAndFocus();
+        if (tabFolder != null && !tabFolder.isDisposed()) tabFolder.setSelection(0); // reveal Terminal
+
+        // CR/LF -> Ctrl+J (newline-insert); a single trailing CR submits.
+        String body = prompt.toString().replace("\r\n", "\n").replace('\r', '\n');
+        while (body.endsWith("\n")) body = body.substring(0, body.length() - 1);
+        var engine = terminal.getEngine();
+        engine.write(body);
+        engine.write("\r");
+    }
+
+    @Override
+    public boolean acceptsSnippets() {
+        return true;
+    }
+
+    @Override
+    public void insertSnippet(String text) {
+        if (inputArea == null || inputArea.isDisposed()) {
+            return;
+        }
+        inputArea.insertAtCaret(text);
+    }
+
+    /** Same blurb picker as HeadlessRiderFrame, against the shared blurb store. */
+    private void showBlurbs() {
+        String selectedText = inputArea.getInputText().getSelectionText();
+        if (selectedText != null && !selectedText.isEmpty()) {
+            BlurbStore store = new BlurbStore(getApp(), BLURBS_FILE);
+            List<Blurb> blurbs = new ArrayList<>(store.load());
+            blurbs.add(new Blurb(selectedText));
+            store.save(blurbs);
+        }
+        org.eclipse.swt.graphics.Point buttonLoc = inputArea.getBlurbButton().toDisplay(0, 0);
+        BlurbDialog dialog = new BlurbDialog(getShell(), buttonLoc, getApp(), BLURBS_FILE);
+        String content = dialog.open();
+        if (content != null) {
+            inputArea.insertAtCaret(content);
+        }
+    }
+
+    // =========================================================================
     // Lifecycle
     // =========================================================================
 
@@ -484,12 +674,19 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
         if (t.becameVisible() && terminal != null && !terminal.isDisposed()) {
             terminal.focusTerminal();
         }
+        if (t.becameHidden() && SnippetsFrame.getSnippetTarget() == this) {
+            SnippetsFrame.registerSnippetTarget(null);
+        }
     }
 
     @Override
     public void onAppConfigChanged() {
         if (terminal != null && !terminal.isDisposed()) {
             terminal.onAppConfigChanged();
+        }
+        // Re-render so the transcript picks up changed editor/monospace fonts.
+        if (transcriptWebView != null && !transcriptWebView.isDisposed()) {
+            refreshTranscript();
         }
     }
 

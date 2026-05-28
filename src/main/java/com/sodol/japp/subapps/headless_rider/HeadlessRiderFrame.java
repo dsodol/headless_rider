@@ -3,6 +3,7 @@ package com.sodol.japp.subapps.headless_rider;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.sodol.japp.core.App;
 import com.sodol.japp.core.ContentFrame;
 import com.sodol.japp.core.FontDataCfg;
 import com.sodol.japp.core.FrameStateTransition;
@@ -885,9 +886,22 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
     }
 
     private String buildMessagesHtml() {
+        return buildMessagesHtml(getApp());
+    }
+
+    /**
+     * Build the messages-view HTML with the app's editor/monospace fonts applied.
+     * Package-private static so the sibling {@link ClaudeCodeUiFrame} transcript tab can
+     * reuse the exact same rendering surface (HTML + JS API) without duplicating the template.
+     */
+    static String buildMessagesHtml(App app) {
+        FontDataCfg ef = app.getDefaultEditorFontDataCfg();
+        FontDataCfg mf = app.getDefaultMonospacedFontDataCfg();
+        String fontCss = "font-family: '" + ef.getName() + "', sans-serif; font-size: " + ef.getHeight() + "pt;";
+        String codeCss = "font-family: '" + mf.getName() + "', monospace;";
         return MESSAGES_HTML_TEMPLATE
-                .replace(MESSAGES_FONT_PLACEHOLDER, buildMessagesFontCss())
-                .replace(MESSAGES_CODE_FONT_PLACEHOLDER, buildMessagesCodeFontCss());
+                .replace(MESSAGES_FONT_PLACEHOLDER, fontCss)
+                .replace(MESSAGES_CODE_FONT_PLACEHOLDER, codeCss);
     }
 
     private String buildRawHtml() {
@@ -1380,7 +1394,7 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
      * Encode a Java string as a JavaScript string literal using Jackson.
      * Returns a quoted, properly escaped string like {@code "hello \"world\""}.
      */
-    private static String toJs(String s) {
+    static String toJs(String s) {
         try {
             return mapper.writeValueAsString(s);
         } catch (JsonProcessingException e) {
@@ -1449,7 +1463,7 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
         return String.valueOf(tokens);
     }
 
-    private static String renderMarkdown(String markdown) {
+    static String renderMarkdown(String markdown) {
         var document = mdParser.parse(markdown);
         return mdRenderer.render(document);
     }
