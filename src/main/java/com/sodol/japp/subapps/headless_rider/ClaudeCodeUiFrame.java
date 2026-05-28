@@ -14,6 +14,7 @@ import com.sodol.japp.core.swt.DS_SashForm;
 import com.sodol.japp.shared.Blurb;
 import com.sodol.japp.shared.BlurbDialog;
 import com.sodol.japp.shared.BlurbStore;
+import com.sodol.japp.subapps.claude.ClaudeSubapp;
 import com.sodol.japp.subapps.default_subapp.snippets.SnippetsFrame;
 import com.sodol.japp.subapps.terminal.TerminalControl;
 import com.sodol.japp.webview2.DS_WebView2;
@@ -64,6 +65,10 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
     private static final String DEFAULT_MODEL = "opus[1m]";
     private static final String DEFAULT_PERMISSION_MODE = "acceptEdits";
 
+    // How long to wait for Claude Code to write its transcript + bridge-session line.
+    private static final long BRIDGE_WAIT_TIMEOUT_MS = 30_000;
+    private static final long BRIDGE_POLL_INTERVAL_MS = 500;
+
     // Persisted via the base ContentFrame @DS_ORM suffix mechanism (restore-by-uuid).
     @DS_ORM protected String frameUuid;
     @DS_ORM protected int displayNumber;
@@ -92,6 +97,12 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
     // HR-style input area below the tabs; submits into the interactive terminal.
     private ChatInputAreaWithAttachments inputArea;
     private CTabFolder tabFolder;
+
+    // Properties launch summary + the claude.ai bridge session discovered from the transcript.
+    private org.eclipse.swt.widgets.Text infoText;
+    private String propertiesInfo;
+    private volatile String bridgeSessionId;
+    private Thread bridgeWaiter;
 
     public ClaudeCodeUiFrame(Subapp owner) {
         super(owner);
@@ -242,13 +253,14 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
         detailsLabelData.horizontalSpan = 2;
         detailsLabel.setLayoutData(detailsLabelData);
 
-        org.eclipse.swt.widgets.Text infoText = new org.eclipse.swt.widgets.Text(props,
+        infoText = new org.eclipse.swt.widgets.Text(props,
                 SWT.BORDER | SWT.MULTI | SWT.READ_ONLY | SWT.WRAP | SWT.V_SCROLL);
         GridData infoData = new GridData(SWT.FILL, SWT.TOP, true, false);
         infoData.horizontalSpan = 2;
         infoData.heightHint = 180;
         infoText.setLayoutData(infoData);
-        infoText.setText(buildPropertiesInfo(command, wdStr, resume));
+        propertiesInfo = buildPropertiesInfo(command, wdStr, resume);
+        renderBridgeIdLine();
 
         Label dirsLabel = new Label(props, SWT.NONE);
         dirsLabel.setText("MCP Directories:");
@@ -313,6 +325,10 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
         if (!resume) {
             appendLaunchMarker();
         }
+
+        // Wait (off the UI thread) for Claude Code to write its transcript + bridge-session
+        // line, then surface the bridge id and open the claude.ai web-session frame.
+        startBridgeWaiter();
     }
 
     private void appendLaunchMarker() {
@@ -323,6 +339,72 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
         } catch (Exception e) {
             log.warn("Failed to append launch marker to {}", sessionFile, e);
         }
+    }
+
+    // =========================================================================
+    // Bridge session (claude.ai remote-control web session)
+    // =========================================================================
+
+    /**
+     * Poll (off the UI thread, up to {@link #BRIDGE_WAIT_TIMEOUT_MS}) for Claude Code's
+     * transcript file and its {@code bridge-session} line. When found, hop to the UI thread
+     * to show the bridge id and open the matching claude.ai web session.
+     */
+    private void startBridgeWaiter() {
+        final Path cwd = ccCwd;
+        final String sessionId = frameUuid;
+        bridgeWaiter = new Thread(() -> {
+            long deadline = System.currentTimeMillis() + BRIDGE_WAIT_TIMEOUT_MS;
+            String bridgeId = null;
+            while (System.currentTimeMillis() < deadline && !Thread.currentThread().isInterrupted()) {
+                Path file = CcTranscriptReader.locate(cwd, sessionId);
+                if (file != null) {
+                    bridgeId = CcTranscriptReader.findBridgeSessionId(file);
+                    if (bridgeId != null) break;
+                }
+                try {
+                    Thread.sleep(BRIDGE_POLL_INTERVAL_MS);
+                } catch (InterruptedException e) {
+                    return;
+                }
+            }
+            if (bridgeId == null) {
+                log.info("CC UI #{}: no bridge-session id within {} ms", displayNumber, BRIDGE_WAIT_TIMEOUT_MS);
+                return;
+            }
+            final String found = bridgeId;
+            org.eclipse.swt.widgets.Display display = getDisplay();
+            if (display == null || display.isDisposed()) return;
+            display.asyncExec(() -> onBridgeSessionId(found));
+        }, "cc-ui-bridge-waiter-" + displayNumber);
+        bridgeWaiter.setDaemon(true);
+        bridgeWaiter.start();
+    }
+
+    /** On the UI thread: record the bridge id, show it in Properties, open the web session. */
+    private void onBridgeSessionId(String bridgeId) {
+        if (isDisposed()) return;
+        this.bridgeSessionId = bridgeId;
+        renderBridgeIdLine();
+
+        // bridgeSessionId is "cse_<id>"; the claude.ai web session URL uses "session_<id>".
+        String suffix = bridgeId.startsWith("cse_") ? bridgeId.substring("cse_".length()) : bridgeId;
+        String url = "https://claude.ai/code/session_" + suffix;
+
+        ClaudeSubapp claude = getApp().getSubapp(ClaudeSubapp.class);
+        if (claude == null) {
+            log.warn("ClaudeSubapp not registered; cannot open {}", url);
+            return;
+        }
+        log.info("CC UI #{}: opening claude web session {}", displayNumber, url);
+        claude.openAtUrl(url);
+    }
+
+    /** (Re)render the Properties launch summary with the current bridge id (or a waiting note). */
+    private void renderBridgeIdLine() {
+        if (infoText == null || infoText.isDisposed() || propertiesInfo == null) return;
+        String val = bridgeSessionId != null ? bridgeSessionId : "(waiting...)";
+        infoText.setText(propertiesInfo + "\nBridge id   : " + val);
     }
 
     // =========================================================================
@@ -693,6 +775,9 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
     @Override
     public void handleCloseRequest() {
         log.debug("CC UI frame #{} close requested", displayNumber);
+        if (bridgeWaiter != null) {
+            bridgeWaiter.interrupt();
+        }
         if (terminal != null) {
             terminal.stop();
         }

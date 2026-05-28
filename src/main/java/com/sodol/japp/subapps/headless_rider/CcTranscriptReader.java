@@ -83,6 +83,34 @@ final class CcTranscriptReader {
     }
 
     /**
+     * Scan the transcript for {@code bridge-session} lines and return the most recent
+     * {@code bridgeSessionId} (Claude Code may write several across launches). Returns null if
+     * none is present yet or the file can't be read — callers poll, so failures are soft.
+     */
+    static String findBridgeSessionId(Path jsonl) {
+        try {
+            String found = null;
+            for (String line : Files.readAllLines(jsonl, StandardCharsets.UTF_8)) {
+                if (line.isBlank()) continue;
+                JsonNode node;
+                try {
+                    node = mapper.readTree(line);
+                } catch (Exception e) {
+                    continue;
+                }
+                if ("bridge-session".equals(node.path("type").asText(""))) {
+                    String id = node.path("bridgeSessionId").asText("");
+                    if (!id.isEmpty()) found = id; // keep the last occurrence
+                }
+            }
+            return found;
+        } catch (IOException e) {
+            log.warn("Failed to read transcript for bridge id: {}", jsonl, e);
+            return null;
+        }
+    }
+
+    /**
      * Read the JSONL transcript and parse it into ordered displayable entries: user prompts,
      * assistant text/thinking, tool calls, and tool results, in file (append) order.
      * Malformed lines are skipped. Throws on a read failure so the caller can report it.
