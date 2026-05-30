@@ -28,6 +28,7 @@ public class NewChatDialog {
     private String initialPrompt;
     private String model;
     private boolean appendSystemPrompt;
+    private boolean debug;
     private SessionKind sessionKind = SessionKind.HR;
     private boolean ok;
 
@@ -173,6 +174,14 @@ public class NewChatDialog {
         appendData.horizontalSpan = 2;
         appendCheck.setLayoutData(appendData);
 
+        // Debug flag
+        new Label(shell, SWT.NONE); // spacer
+        Button debugCheck = new Button(shell, SWT.CHECK);
+        debugCheck.setText("Debug (pass --debug to Claude Code)");
+        GridData debugData = new GridData(SWT.FILL, SWT.CENTER, true, false);
+        debugData.horizontalSpan = 2;
+        debugCheck.setLayoutData(debugData);
+
         // Buttons
         new Label(shell, SWT.NONE); // spacer
 
@@ -204,6 +213,7 @@ public class NewChatDialog {
             initialPrompt = initialPromptText.getText().trim();
             model = modelCombo.getText();
             appendSystemPrompt = appendCheck.getSelection();
+            debug = debugCheck.getSelection();
             return true;
         };
 
@@ -284,6 +294,11 @@ public class NewChatDialog {
     /** True if the system prompt should append to Claude Code's default (else replace). */
     public boolean getAppendSystemPrompt() {
         return appendSystemPrompt;
+    }
+
+    /** True if the session should pass the CLI's --debug flag. */
+    public boolean isDebug() {
+        return debug;
     }
 
     /** Which runner the user chose ("HR Session" vs "CC UI Session" button). */

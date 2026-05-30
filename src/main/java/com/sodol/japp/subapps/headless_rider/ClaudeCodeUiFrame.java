@@ -80,6 +80,7 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
     private String initialPrompt;
     private String model = DEFAULT_MODEL;
     private String permissionMode = DEFAULT_PERMISSION_MODE;
+    private boolean debug = false; // pass the CLI's --debug flag (CC writes its own debug log)
     private boolean appendSystemPrompt; // false = replace (--system-prompt-file)
 
     private Path sessionFile;
@@ -124,6 +125,7 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
     public void setInitialPrompt(String initialPrompt) { this.initialPrompt = initialPrompt; }
     public void setModel(String model) { this.model = model; }
     public void setPermissionMode(String permissionMode) { this.permissionMode = permissionMode; }
+    public void setDebug(boolean debug) { this.debug = debug; }
     public void setAppendSystemPrompt(boolean appendSystemPrompt) { this.appendSystemPrompt = appendSystemPrompt; }
     public void setDefaultMcpDirsToSeed(List<String> dirs) { this.defaultMcpDirsToSeed = dirs; }
 
@@ -316,7 +318,9 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
         populateDirList();
         tabFolder.setSelection(0);
 
-        // Start the command once the control is laid out.
+        // Start the command once the control is laid out. Log the exact command
+        // line here — this is the string handed to the ConPTY/CreateProcessW spawn.
+        log.info("CC UI #{} executing: {}", displayNumber, command);
         terminal.start();
 
         // Record that this session's Claude id has been launched. Keeps the file at
@@ -425,6 +429,9 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
         if (permissionMode != null && !permissionMode.isEmpty() && !"default".equals(permissionMode)) {
             cmd.append(" --permission-mode ").append(permissionMode);
         }
+        if (debug) {
+            cmd.append(" --debug");
+        }
         if (resume) {
             cmd.append(" --resume ").append(frameUuid);
         } else {
@@ -474,6 +481,7 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
         sb.append("Session id  : ").append(frameUuid).append(resume ? "  (resume)" : "  (new)").append('\n');
         sb.append("Model       : ").append(model).append('\n');
         sb.append("Permission  : ").append(permissionMode).append('\n');
+        sb.append("Debug       : ").append(debug ? "on" : "off").append('\n');
         sb.append("Sys prompt  : ").append(appendSystemPrompt ? "append" : "replace").append('\n');
         sb.append('\n');
         sb.append("Command line:\n").append(command).append('\n');
@@ -521,6 +529,7 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
             if (initialPrompt != null) header.put("initialPrompt", initialPrompt);
             if (model != null) header.put("model", model);
             if (permissionMode != null) header.put("permissionMode", permissionMode);
+            header.put("debug", debug);
             header.put("appendSystemPrompt", appendSystemPrompt);
             Files.writeString(file, mapper.writeValueAsString(header) + "\n", StandardCharsets.UTF_8);
             log.info("Created CC UI session file: {}", file);
@@ -544,6 +553,7 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
             if (m != null) model = m;
             String pm = h.path("permissionMode").asText(null);
             if (pm != null) permissionMode = pm;
+            debug = h.path("debug").asBoolean(debug);
             appendSystemPrompt = h.path("appendSystemPrompt").asBoolean(appendSystemPrompt);
         } catch (Exception e) {
             log.error("Failed to read CC UI session header: {}", sessionFile, e);

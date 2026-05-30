@@ -366,6 +366,7 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
     private String initialPrompt;
     private String model = DEFAULT_MODEL;
     private String permissionMode = DEFAULT_PERMISSION_MODE;
+    private boolean debug = false; // pass the CLI's --debug flag (CC writes its own debug log)
     private boolean appendSystemPrompt; // false = replace (--system-prompt-file)
     private boolean isNewSession;
     private ClaudeCodeSession session;
@@ -422,6 +423,8 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
     public void setModel(String model) { this.model = model; }
     public String getPermissionMode() { return permissionMode; }
     public void setPermissionMode(String permissionMode) { this.permissionMode = permissionMode; }
+    public boolean isDebug() { return debug; }
+    public void setDebug(boolean debug) { this.debug = debug; }
     public void setAppendSystemPrompt(boolean appendSystemPrompt) { this.appendSystemPrompt = appendSystemPrompt; }
     public void setDefaultMcpDirsToSeed(List<String> dirs) { this.defaultMcpDirsToSeed = dirs; }
 
@@ -471,6 +474,7 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
                     if (headerPm != null) {
                         permissionMode = headerPm;
                     }
+                    debug = header.path("debug").asBoolean(debug);
                     appendSystemPrompt = header.path("appendSystemPrompt").asBoolean(appendSystemPrompt);
                 }
             } catch (IOException e) {
@@ -535,6 +539,13 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
         else { permissionModeCombo.add(permissionMode); permissionModeCombo.select(permissionModeCombo.getItemCount() - 1); }
         permissionModeCombo.addListener(SWT.Selection, e -> {
             permissionMode = permissionModeCombo.getText();
+        });
+
+        Button debugCheck = new Button(toolbar, SWT.CHECK);
+        debugCheck.setText("debug");
+        debugCheck.setSelection(debug);
+        debugCheck.addListener(SWT.Selection, e -> {
+            debug = debugCheck.getSelection();
         });
 
         // Main sash: tabs on top, input on bottom
@@ -789,7 +800,7 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
         renderedToolUseIds.clear();
 
         String mcpPath = mcpCliConfigFile != null ? mcpCliConfigFile.toString() : null;
-        session.send(prompt, model, permissionMode, mcpPath != null, mcpPath, systemPrompt, true, new ClaudeCodeSession.Callbacks() {
+        session.send(prompt, model, permissionMode, debug, mcpPath != null, mcpPath, systemPrompt, true, new ClaudeCodeSession.Callbacks() {
             @Override
             public void onRawLine(String line) {
                 getDisplay().asyncExec(() -> appendRawLine(line, false));
@@ -1083,6 +1094,7 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
             if (permissionMode != null) {
                 headerNode.put("permissionMode", permissionMode);
             }
+            headerNode.put("debug", debug);
             headerNode.put("appendSystemPrompt", appendSystemPrompt);
             String header = mapper.writeValueAsString(headerNode);
             Files.writeString(file, header + "\n", StandardCharsets.UTF_8);

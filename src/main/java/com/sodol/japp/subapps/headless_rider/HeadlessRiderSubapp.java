@@ -392,6 +392,7 @@ public class HeadlessRiderSubapp extends Subapp implements DS_SingleRowCfg {
             f.setInitialPrompt(dialog.getInitialPrompt());
             f.setModel(dialog.getModel());
             f.setAppendSystemPrompt(dialog.getAppendSystemPrompt());
+            f.setDebug(dialog.isDebug());
             f.setDefaultMcpDirsToSeed(seedDirs);
             f.createContent();
             openCcFrames.put(uuid, f);
@@ -406,6 +407,7 @@ public class HeadlessRiderSubapp extends Subapp implements DS_SingleRowCfg {
             f.setInitialPrompt(dialog.getInitialPrompt());
             f.setModel(dialog.getModel());
             f.setAppendSystemPrompt(dialog.getAppendSystemPrompt());
+            f.setDebug(dialog.isDebug());
             f.setDefaultMcpDirsToSeed(seedDirs);
             f.createContent();
             openFrames.put(uuid, f);

@@ -15,23 +15,39 @@ import org.eclipse.swt.widgets.TreeItem;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+
 import java.lang.invoke.MethodHandles;
 import org.eclipse.swt.widgets.DirectoryDialog;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 public class SessionListFrame extends SingletonFrame {
     private static final Logger log = LoggerFactory.getLogger(MethodHandles.lookup().lookupClass());
+
+    private static final ObjectMapper mapper = new ObjectMapper();
 
     private final HeadlessRiderSubapp subapp;
     private Tree tree;
     private Font treeFont;
     private Font boldFont;
+
+    // UI state preserved across rebuilds and persisted when pinned.
+    // We store the user's *collapsed* nodes (deviation from the default-expanded
+    // state) so newly-appearing dirs/sessions stay expanded.
+    private final Set<String> collapsedKeys = new HashSet<>();
+    private String savedTopKey;
+    private boolean initialBuildDone;
 
     public SessionListFrame(HeadlessRiderSubapp subapp) {
         super(subapp);
@@ -59,6 +75,16 @@ public class SessionListFrame extends SingletonFrame {
 
         // Recalculate truncated directory labels on resize
         tree.addListener(SWT.Resize, e -> updateDirectoryLabels());
+
+        // Track the user's collapse/expand choices live, keyed by stable node key.
+        tree.addListener(SWT.Collapse, e -> {
+            String key = nodeKey(e.item instanceof TreeItem ti ? ti : null);
+            if (key != null) collapsedKeys.add(key);
+        });
+        tree.addListener(SWT.Expand, e -> {
+            String key = nodeKey(e.item instanceof TreeItem ti ? ti : null);
+            if (key != null) collapsedKeys.remove(key);
+        });
 
         // Tooltip showing full path for directory items
         tree.addListener(SWT.MouseHover, e -> {
@@ -282,8 +308,20 @@ public class SessionListFrame extends SingletonFrame {
     public void refresh() {
         if (tree == null || tree.isDisposed()) return;
 
-        tree.removeAll();
+        // Snapshot the live scroll/expansion state before tearing the tree down.
+        if (tree.getItemCount() > 0) captureState();
 
+        tree.setRedraw(false);
+        try {
+            tree.removeAll();
+            buildTree();
+            applyStateToTree();
+        } finally {
+            tree.setRedraw(true);
+        }
+    }
+
+    private void buildTree() {
         SessionIndex index = subapp.getSessionIndex();
         if (index == null) return;
 
@@ -327,16 +365,20 @@ public class SessionListFrame extends SingletonFrame {
 
         TreeItem rootItem = new TreeItem(tree, SWT.NONE);
         rootItem.setText(rootLabel);
+        rootItem.setData("nodeKey", "path:" + rootLabel);
 
         // Build subtree for each project directory
         for (int i = 0; i < dirs.size(); i++) {
             String dir = dirs.get(i);
             String[] segments = splitDirs[i];
 
-            // Find/create path from commonLen+1 to the end
+            // Find/create path from commonLen+1 to the end, keying each node by
+            // its accumulated path so it survives a rebuild.
             TreeItem parent = rootItem;
+            String acc = rootLabel;
             for (int j = commonLen + 1; j < segments.length; j++) {
-                parent = findOrCreateChild(parent, segments[j]);
+                acc = acc + sep + segments[j];
+                parent = findOrCreateChild(parent, segments[j], "path:" + acc);
             }
 
             // This is the project node
@@ -351,28 +393,113 @@ public class SessionListFrame extends SingletonFrame {
                 sessionItem.setText("#" + session.sessionNumber + "  " + session.chatName + "    " + dateTime);
                 sessionItem.setData("sessionId", session.sessionId);
                 sessionItem.setData("chatName", session.chatName);
+                sessionItem.setData("nodeKey", "session:" + session.sessionId);
             }
-
-            parent.setExpanded(true);
         }
-
-        rootItem.setExpanded(true);
-        expandAll(rootItem);
     }
 
-    private TreeItem findOrCreateChild(TreeItem parent, String name) {
+    private TreeItem findOrCreateChild(TreeItem parent, String name, String nodeKey) {
         for (TreeItem child : parent.getItems()) {
             if (name.equals(child.getText())) return child;
         }
         TreeItem child = new TreeItem(parent, SWT.NONE);
         child.setText(name);
+        child.setData("nodeKey", nodeKey);
         return child;
     }
 
-    private void expandAll(TreeItem item) {
-        item.setExpanded(true);
-        for (TreeItem child : item.getItems()) {
-            expandAll(child);
+    // =========================================================================
+    // Scroll + expansion state (kept across rebuilds, persisted when pinned)
+    // =========================================================================
+
+    private static String nodeKey(TreeItem item) {
+        return item != null ? (String) item.getData("nodeKey") : null;
+    }
+
+    /** Snapshot which structural nodes are collapsed and which node is at the top. */
+    private void captureState() {
+        for (TreeItem item : tree.getItems()) {
+            captureExpansion(item);
+        }
+        savedTopKey = nodeKey(tree.getTopItem());
+    }
+
+    private void captureExpansion(TreeItem item) {
+        if (item.getItemCount() > 0) {
+            String key = nodeKey(item);
+            if (key != null) {
+                if (item.getExpanded()) collapsedKeys.remove(key);
+                else collapsedKeys.add(key);
+            }
+            for (TreeItem child : item.getItems()) {
+                captureExpansion(child);
+            }
+        }
+    }
+
+    /** Apply remembered expansion to the freshly-built tree, then restore scroll. */
+    private void applyStateToTree() {
+        for (TreeItem item : tree.getItems()) {
+            applyExpansion(item);
+        }
+        initialBuildDone = true;
+        restoreTop();
+    }
+
+    private void applyExpansion(TreeItem item) {
+        if (item.getItemCount() > 0) {
+            String key = nodeKey(item);
+            // First ever build expands everything (current feel); afterwards honor
+            // the user's collapses. Unknown (new) nodes default to expanded.
+            boolean expanded = !initialBuildDone || key == null || !collapsedKeys.contains(key);
+            item.setExpanded(expanded);
+            for (TreeItem child : item.getItems()) {
+                applyExpansion(child);
+            }
+        }
+    }
+
+    /** Restore the viewport to the saved top node when it still exists. */
+    private void restoreTop() {
+        if (savedTopKey == null) return;
+        TreeItem match = findByKey(tree.getItems(), savedTopKey);
+        if (match != null) tree.setTopItem(match);
+    }
+
+    private TreeItem findByKey(TreeItem[] items, String key) {
+        for (TreeItem item : items) {
+            if (key.equals(nodeKey(item))) return item;
+            TreeItem child = findByKey(item.getItems(), key);
+            if (child != null) return child;
+        }
+        return null;
+    }
+
+    @Override
+    public ObjectNode getPersistenceSuffix() {
+        if (tree != null && !tree.isDisposed() && tree.getItemCount() > 0) {
+            captureState();
+        }
+        ObjectNode node = mapper.createObjectNode();
+        ArrayNode collapsed = node.putArray("collapsed");
+        for (String key : collapsedKeys) collapsed.add(key);
+        if (savedTopKey != null) node.put("topKey", savedTopKey);
+        return node;
+    }
+
+    @Override
+    public void loadPersistenceSuffix(ObjectNode suffix) {
+        if (suffix == null) return;
+        collapsedKeys.clear();
+        JsonNode collapsed = suffix.path("collapsed");
+        if (collapsed.isArray()) {
+            for (JsonNode key : collapsed) collapsedKeys.add(key.asText());
+        }
+        savedTopKey = suffix.path("topKey").asText(null);
+        // Honor the restored collapse set rather than expand-all on first build.
+        initialBuildDone = true;
+        if (tree != null && !tree.isDisposed() && tree.getItemCount() > 0) {
+            applyStateToTree();
         }
     }
 
