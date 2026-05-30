@@ -282,7 +282,100 @@ public class SessionListFrame extends SingletonFrame {
                     }
                 }
             });
+
+            // "Remove Multiple Sessions..." — scoped to the clicked project's directory
+            if (finalDir != null) {
+                new MenuItem(menu, SWT.SEPARATOR);
+                String removalDir = finalDir.toString();
+                MenuItem removeMultiItem = new MenuItem(menu, SWT.PUSH);
+                removeMultiItem.setText("Remove Multiple Sessions...");
+                removeMultiItem.addListener(SWT.Selection, ev -> openRemoveMultipleDialog(removalDir));
+            }
         });
+    }
+
+    private void openRemoveMultipleDialog(String projectDir) {
+        SessionIndex index = subapp.getSessionIndex();
+        if (index == null) return;
+        List<SessionIndex.SessionEntry> sessions = new ArrayList<>();
+        for (SessionIndex.SessionEntry s : index.getSessions()) {
+            if (projectDir.equals(s.workingDirectory)) sessions.add(s);
+        }
+        if (sessions.isEmpty()) return;
+
+        org.eclipse.swt.widgets.Shell dlg = new org.eclipse.swt.widgets.Shell(
+                tree.getShell(), SWT.DIALOG_TRIM | SWT.APPLICATION_MODAL | SWT.RESIZE);
+        dlg.setText("Remove Sessions: " + Path.of(projectDir).getFileName());
+        dlg.setLayout(new org.eclipse.swt.layout.GridLayout(1, false));
+
+        org.eclipse.swt.widgets.Label hint = new org.eclipse.swt.widgets.Label(dlg, SWT.NONE);
+        hint.setText("Select sessions to remove (Shift/Ctrl for multiple):");
+
+        org.eclipse.swt.widgets.Table table = new org.eclipse.swt.widgets.Table(
+                dlg, SWT.BORDER | SWT.MULTI | SWT.FULL_SELECTION | SWT.V_SCROLL);
+        table.setHeaderVisible(true);
+        table.setLinesVisible(true);
+        table.setLayoutData(new org.eclipse.swt.layout.GridData(SWT.FILL, SWT.FILL, true, true));
+
+        for (String h : new String[]{"#", "Name", "Created"}) {
+            new org.eclipse.swt.widgets.TableColumn(table, SWT.NONE).setText(h);
+        }
+
+        for (SessionIndex.SessionEntry s : sessions) {
+            String created = s.createdAt == null ? ""
+                    : (s.createdAt.length() > 16 ? s.createdAt.substring(0, 16) : s.createdAt);
+            org.eclipse.swt.widgets.TableItem item = new org.eclipse.swt.widgets.TableItem(table, SWT.NONE);
+            item.setText(new String[]{
+                    "#" + s.sessionNumber,
+                    s.chatName != null ? s.chatName : "",
+                    created});
+            item.setData(s.sessionId);
+        }
+        for (org.eclipse.swt.widgets.TableColumn col : table.getColumns()) col.pack();
+
+        org.eclipse.swt.widgets.Composite buttonBar = new org.eclipse.swt.widgets.Composite(dlg, SWT.NONE);
+        buttonBar.setLayoutData(new org.eclipse.swt.layout.GridData(SWT.FILL, SWT.CENTER, true, false));
+        buttonBar.setLayout(new org.eclipse.swt.layout.GridLayout(3, false));
+
+        org.eclipse.swt.widgets.Button selectAllBtn = new org.eclipse.swt.widgets.Button(buttonBar, SWT.PUSH);
+        selectAllBtn.setText("Select All");
+        selectAllBtn.addListener(SWT.Selection, e -> table.selectAll());
+
+        org.eclipse.swt.widgets.Button removeBtn = new org.eclipse.swt.widgets.Button(buttonBar, SWT.PUSH);
+        removeBtn.setText("Remove");
+        removeBtn.setLayoutData(new org.eclipse.swt.layout.GridData(SWT.RIGHT, SWT.CENTER, true, false));
+        removeBtn.addListener(SWT.Selection, e -> {
+            List<String> ids = new ArrayList<>();
+            for (org.eclipse.swt.widgets.TableItem it : table.getSelection()) {
+                ids.add((String) it.getData());
+            }
+            if (ids.isEmpty()) {
+                dlg.dispose();
+                return;
+            }
+
+            org.eclipse.swt.widgets.MessageBox confirm = new org.eclipse.swt.widgets.MessageBox(
+                    dlg, SWT.ICON_WARNING | SWT.OK | SWT.CANCEL);
+            confirm.setText("Remove Sessions");
+            confirm.setMessage("Remove " + ids.size() + " session" + (ids.size() == 1 ? "" : "s")
+                    + "? Their files will be deleted from disk.");
+            if (confirm.open() != SWT.OK) return;
+
+            subapp.removeSessions(ids);
+            dlg.dispose();
+        });
+
+        org.eclipse.swt.widgets.Button cancelBtn = new org.eclipse.swt.widgets.Button(buttonBar, SWT.PUSH);
+        cancelBtn.setText("Cancel");
+        cancelBtn.addListener(SWT.Selection, e -> dlg.dispose());
+
+        dlg.setSize(640, 420);
+        var parentBounds = tree.getShell().getBounds();
+        var dlgSize = dlg.getSize();
+        dlg.setLocation(
+                parentBounds.x + (parentBounds.width - dlgSize.x) / 2,
+                parentBounds.y + (parentBounds.height - dlgSize.y) / 2);
+        dlg.open();
     }
 
     private void updateFonts() {

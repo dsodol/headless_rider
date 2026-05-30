@@ -423,6 +423,9 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
     private String buildCommand(boolean resume) {
         StringBuilder cmd = new StringBuilder("claude");
 
+        // --tools leads the command line, value quoted.
+        cmd.append(" --tools ").append(q("Read,Edit,WebSearch"));
+
         if (model != null && !model.isEmpty()) {
             cmd.append(" --model ").append(model);
         }
@@ -439,12 +442,10 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
         }
         if (mcpCliConfigFile != null) {
             cmd.append(" --mcp-config ").append(q(mcpCliConfigFile.toString()));
-            cmd.append(" --strict-mcp-config");
         }
 
         // Same tool policy as the headless ClaudeCodeSession: restrict the built-in
-        // surface and auto-approve those + the hr-mcp tools.
-        cmd.append(" --tools Read,Edit,WebSearch");
+        // surface (declared first, above) and auto-approve those + the hr-mcp tools.
         cmd.append(" --allowed-tools ").append(q("Read Edit WebSearch mcp__hr-mcp__*"));
 
         if (systemPrompt != null && !systemPrompt.trim().isEmpty()) {
@@ -458,6 +459,12 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
             }
             cmd.append(appendSystemPrompt ? " --append-system-prompt-file " : " --system-prompt-file ");
             cmd.append(q(promptFile.toString()));
+        }
+
+        // --strict-mcp-config must be the very last flag, right before the
+        // positional initial query (only meaningful when an mcp-config is passed).
+        if (mcpCliConfigFile != null) {
+            cmd.append(" --strict-mcp-config");
         }
 
         // Initial prompt as the positional arg — only on first launch, so reopening

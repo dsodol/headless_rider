@@ -330,6 +330,43 @@ public class HeadlessRiderSubapp extends Subapp implements DS_SingleRowCfg {
         log.info("Removed directory '{}' with {} sessions", dir, removedFiles.size());
     }
 
+    /**
+     * Remove several sessions at once: close any open frame, drop each from the
+     * index, and delete its files from disk. Mirrors {@link #removeDirectory}'s
+     * cleanup, scoped to individual session ids.
+     */
+    public void removeSessions(java.util.List<String> sessionIds) {
+        if (sessionIds == null || sessionIds.isEmpty()) return;
+
+        Path chatsDir = app.getWorkingDirectory().resolve(CHATS_DIR);
+        int removed = 0;
+        for (String id : sessionIds) {
+            // Close an open frame for this session, if any (maps are keyed by uuid == sessionId)
+            HeadlessRiderFrame hrFrame = openFrames.get(id);
+            if (hrFrame != null) {
+                app.removeFrame(hrFrame);
+                openFrames.remove(id);
+            }
+            ClaudeCodeUiFrame ccFrame = openCcFrames.get(id);
+            if (ccFrame != null) {
+                app.removeFrame(ccFrame);
+                openCcFrames.remove(id);
+            }
+
+            // De-index (capture file name first) and delete files from disk
+            SessionIndex.SessionEntry entry = sessionIndex.findBySessionId(id);
+            String fileName = entry != null ? entry.fileName : null;
+            sessionIndex.removeSession(id);
+            if (fileName != null) {
+                deleteSessionFiles(chatsDir, fileName);
+            }
+            removed++;
+        }
+
+        sessionListFrame.refresh();
+        log.info("Removed {} session(s)", removed);
+    }
+
     private static String deriveNameFromText(String text, int maxWords) {
         if (text == null || text.isBlank()) return "chat";
         // Strip XML/HTML tags
