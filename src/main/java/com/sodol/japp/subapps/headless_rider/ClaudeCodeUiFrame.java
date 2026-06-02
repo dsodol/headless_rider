@@ -92,8 +92,16 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
     private List<String> defaultMcpDirsToSeed;
 
     // Transcript tab — read-only view mined from Claude Code's own on-disk JSONL records.
+    // It tails the append-only JSONL: a 1s timer reads only the bytes past transcriptOffset
+    // and appends just the new entries, never re-navigating during normal operation.
     private DS_WebView2 transcriptWebView;
     private Path ccCwd; // the cwd CC was launched in (used to locate its transcript folder)
+    @DS_ORM protected boolean transcriptShowAll = false; // surface system/redacted/unknown lines
+    private Path transcriptFile;     // cached once located (avoids re-scanning every tick)
+    private long transcriptOffset;   // bytes of the JSONL already consumed/rendered
+    private boolean transcriptPolling; // guards the self-rescheduling poll timer
+    private boolean transcriptNoneShown; // "no transcript yet" note emitted once
+    private static final long TRANSCRIPT_POLL_MS = 1000;
 
     // HR-style input area below the tabs; submits into the interactive terminal.
     private ChatInputAreaWithAttachments inputArea;
@@ -226,18 +234,29 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
         transcriptPanel.setLayout(transcriptLayout);
 
         Composite transcriptBar = new Composite(transcriptPanel, SWT.NONE);
-        transcriptBar.setLayout(new GridLayout(1, false));
+        transcriptBar.setLayout(new GridLayout(2, false));
         transcriptBar.setLayoutData(new GridData(SWT.LEFT, SWT.TOP, true, false));
-        Button refreshButton = new Button(transcriptBar, SWT.PUSH);
-        refreshButton.setText("Refresh");
-        refreshButton.addListener(SWT.Selection, e -> refreshTranscript());
+        Button reloadButton = new Button(transcriptBar, SWT.PUSH);
+        reloadButton.setText("Reload");
+        reloadButton.addListener(SWT.Selection, e -> reloadTranscript());
+        Button showAllButton = new Button(transcriptBar, SWT.CHECK);
+        showAllButton.setText("Show all");
+        showAllButton.setSelection(transcriptShowAll);
+        showAllButton.addListener(SWT.Selection, e -> {
+            transcriptShowAll = showAllButton.getSelection();
+            saveCfg(); // persist the toggle via the frame's @DS_ORM suffix
+            reloadTranscript(); // filter change rebuilds: it alters which historical lines show
+        });
 
         transcriptWebView = new DS_WebView2(transcriptPanel, SWT.NONE, null,
                 getApp().getWorkingDirectory().resolve("data_runtime/webview2_userdata"));
         transcriptWebView.setLayoutData(new GridData(SWT.FILL, SWT.FILL, true, true));
         transcriptWebView.onReady(() -> {
             if (isDisposed() || transcriptWebView.isDisposed()) return;
-            getDisplay().asyncExec(this::refreshTranscript);
+            getDisplay().asyncExec(() -> {
+                reloadTranscript();   // initial full populate
+                startTranscriptPoll(); // then tail for runtime updates
+            });
         });
 
         CTabItem propsTab = new CTabItem(tabFolder, SWT.NONE);
@@ -634,35 +653,61 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
     // =========================================================================
 
     /**
-     * Reload the transcript: re-navigate to a fresh messages page (clearing the old content),
-     * then replay the mined entries once navigation completes. Re-reading is the refresh model —
-     * the JSONL grows while the live terminal session runs.
+     * Full rebuild: re-navigate to a fresh messages page (clearing the DOM), reset the read
+     * cursor, then populate from byte 0. Used only for explicit/user actions — initial load,
+     * the "Show all" toggle, a font change, and the manual Reload button — never for routine
+     * runtime updates (those append incrementally via {@link #consumeNewLines}).
      */
-    private void refreshTranscript() {
+    private void reloadTranscript() {
         if (transcriptWebView == null || transcriptWebView.isDisposed()) return;
         transcriptWebView.navigateToString(HeadlessRiderFrame.buildMessagesHtml(getApp()), () -> {
             if (isDisposed() || transcriptWebView.isDisposed()) return;
-            renderTranscriptEntries();
+            transcriptFile = null;
+            transcriptOffset = 0;
+            transcriptNoneShown = false;
+            consumeNewLines();
         });
     }
 
-    private void renderTranscriptEntries() {
-        Path file = CcTranscriptReader.locate(ccCwd, frameUuid);
-        if (file == null) {
-            execTranscript("addMsg('', 'role-assistant', " + HeadlessRiderFrame.toJs(
-                    "No transcript found yet for session " + frameUuid
-                            + ".\nSend a message in the Terminal tab, then click Refresh.") + ")");
-            return;
+    /**
+     * Tail the JSONL: read only the bytes appended since {@link #transcriptOffset} and append
+     * the resulting entries to the existing DOM (no re-navigation). The cheap idle path is a
+     * single {@code Files.size()} compare. Called by the poll timer and right after a reload.
+     */
+    private void consumeNewLines() {
+        if (transcriptWebView == null || transcriptWebView.isDisposed()) return;
+
+        if (transcriptFile == null) {
+            transcriptFile = CcTranscriptReader.locate(ccCwd, frameUuid);
+            if (transcriptFile == null) {
+                if (!transcriptNoneShown) {
+                    transcriptNoneShown = true;
+                    execTranscript("addMsg('', 'role-assistant', " + HeadlessRiderFrame.toJs(
+                            "No transcript found yet for session " + frameUuid
+                                    + ".\nSend a message in the Terminal tab to begin.") + ")");
+                }
+                return;
+            }
         }
-        List<CcTranscriptReader.Entry> entries;
+
         try {
-            entries = CcTranscriptReader.parse(file);
+            long size = Files.size(transcriptFile);
+            if (size == transcriptOffset) return;            // nothing new
+            if (size < transcriptOffset) { reloadTranscript(); return; } // replaced/rotated
+
+            CcTranscriptReader.Tail tail =
+                    CcTranscriptReader.parseFrom(transcriptFile, transcriptOffset, transcriptShowAll);
+            renderEntries(tail.entries());
+            transcriptOffset = tail.nextOffset();
         } catch (IOException e) {
-            log.warn("Failed to read transcript {}", file, e);
+            log.warn("Failed to read transcript {}", transcriptFile, e);
             execTranscript("addMsg('Error:', 'role-error', "
                     + HeadlessRiderFrame.toJs("Failed to read transcript: " + e.getMessage()) + ")");
-            return;
         }
+    }
+
+    /** Append a batch of mined entries to the WebView via the shared message JS API. */
+    private void renderEntries(List<CcTranscriptReader.Entry> entries) {
         for (CcTranscriptReader.Entry en : entries) {
             switch (en.kind()) {
                 case USER -> execTranscript("addMsg('You:', 'role-user', "
@@ -680,8 +725,31 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
                         + HeadlessRiderFrame.toJs(en.text()) + "," + en.isError() + ")");
                 case SUMMARY -> execTranscript("addMsg('Summary:', 'role-assistant', "
                         + HeadlessRiderFrame.toJs(en.text()) + ", true)");
+                case SYSTEM -> execTranscript("addMsg('System:', 'role-tool', "
+                        + HeadlessRiderFrame.toJs(en.text()) + ", true)");
             }
         }
+    }
+
+    /**
+     * Start the self-rescheduling tail timer. Each tick appends any newly-written lines, then
+     * re-arms while the frame and webview are alive. Stopped by {@link #handleCloseRequest}.
+     */
+    private void startTranscriptPoll() {
+        if (transcriptPolling) return;
+        transcriptPolling = true;
+        scheduleTranscriptTick();
+    }
+
+    private void scheduleTranscriptTick() {
+        if (!transcriptPolling || isDisposed()) return;
+        org.eclipse.swt.widgets.Display display = getDisplay();
+        if (display == null || display.isDisposed()) return;
+        display.timerExec((int) TRANSCRIPT_POLL_MS, () -> {
+            if (!transcriptPolling || isDisposed()) return;
+            consumeNewLines();
+            scheduleTranscriptTick();
+        });
     }
 
     private void execTranscript(String script) {
@@ -783,15 +851,16 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
         if (terminal != null && !terminal.isDisposed()) {
             terminal.onAppConfigChanged();
         }
-        // Re-render so the transcript picks up changed editor/monospace fonts.
+        // Font change needs a full rebuild (the page CSS is baked into the HTML template).
         if (transcriptWebView != null && !transcriptWebView.isDisposed()) {
-            refreshTranscript();
+            reloadTranscript();
         }
     }
 
     @Override
     public void handleCloseRequest() {
         log.debug("CC UI frame #{} close requested", displayNumber);
+        transcriptPolling = false; // stop the tail timer
         if (bridgeWaiter != null) {
             bridgeWaiter.interrupt();
         }

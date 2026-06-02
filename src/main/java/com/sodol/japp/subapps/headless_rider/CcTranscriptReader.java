@@ -7,9 +7,12 @@ import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
 import java.lang.invoke.MethodHandles;
+import java.nio.ByteBuffer;
+import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -28,7 +31,13 @@ import java.util.List;
  * It produces {@link Entry} records; rendering them (into HeadlessRider's shared WebView2
  * surface) is the caller's job.</p>
  *
- * <p>Stateless: all methods are static and take their inputs explicitly.</p>
+ * <p>Because the file is append-only and grows while the live session runs, the reader is
+ * built for <em>tailing</em>: {@link #parseFrom} reads only the bytes after a caller-held
+ * byte offset and returns the new offset, so a UI can poll cheaply and append just the new
+ * entries instead of re-reading and re-rendering the whole file.</p>
+ *
+ * <p>Stateless: all methods are static and take their inputs explicitly. The read cursor
+ * (byte offset) lives with the caller, not here.</p>
  */
 final class CcTranscriptReader {
     private static final Logger log = LoggerFactory.getLogger(MethodHandles.lookup().lookupClass());
@@ -37,16 +46,19 @@ final class CcTranscriptReader {
     private CcTranscriptReader() {}
 
     /** One displayable line of the transcript. Fields used depend on {@code kind}. */
-    enum Kind { USER, ASSISTANT, THINKING, TOOL_USE, TOOL_RESULT, SUMMARY }
+    enum Kind { USER, ASSISTANT, THINKING, TOOL_USE, TOOL_RESULT, SUMMARY, SYSTEM }
 
     /**
      * @param kind     which renderer to use
-     * @param text     USER/ASSISTANT/THINKING/SUMMARY body; TOOL_USE input JSON; TOOL_RESULT output text
-     * @param toolName TOOL_USE only: the tool name
+     * @param text     USER/ASSISTANT/THINKING/SUMMARY/SYSTEM body; TOOL_USE input JSON; TOOL_RESULT output text
+     * @param toolName TOOL_USE: the tool name; SYSTEM: the originating line/block type (label only)
      * @param toolId   TOOL_USE / TOOL_RESULT: the linking id (assistant {@code id} == user {@code tool_use_id})
      * @param isError  TOOL_RESULT only
      */
     record Entry(Kind kind, String text, String toolName, String toolId, boolean isError) {}
+
+    /** Result of a tail read: the new entries plus the byte offset to resume from next time. */
+    record Tail(List<Entry> entries, long nextOffset) {}
 
     /** Encode an absolute cwd to Claude Code's project-folder name: non-alnum -> '-'. */
     static String encode(Path absoluteCwd) {
@@ -111,75 +123,159 @@ final class CcTranscriptReader {
     }
 
     /**
-     * Read the JSONL transcript and parse it into ordered displayable entries: user prompts,
-     * assistant text/thinking, tool calls, and tool results, in file (append) order.
-     * Malformed lines are skipped. Throws on a read failure so the caller can report it.
+     * Read the whole JSONL transcript and parse it into ordered displayable entries.
+     * Convenience over {@link #parseFrom} from offset 0 with default (non-verbose) filtering.
+     * Throws on a read failure so the caller can report it.
      */
     static List<Entry> parse(Path jsonl) throws IOException {
-        List<String> lines = Files.readAllLines(jsonl, StandardCharsets.UTF_8);
-        List<Entry> entries = new ArrayList<>();
+        return parseFrom(jsonl, 0, false).entries();
+    }
 
-        for (String line : lines) {
-            if (line.isBlank()) continue;
-            JsonNode node;
-            try {
-                node = mapper.readTree(line);
-            } catch (Exception e) {
-                continue; // skip non-JSON / partial lines
+    /**
+     * Tail-read the transcript starting at {@code fromOffset} bytes. Only <em>complete</em>
+     * lines (those terminated by a newline) are consumed; a partially-written trailing line is
+     * left for a later call. Returns the parsed entries plus the byte offset just past the last
+     * consumed newline. When nothing new is complete, returns no entries and {@code fromOffset}
+     * unchanged.
+     *
+     * <p>Cutting the buffer at a newline byte (0x0A) is always a safe UTF-8 boundary — 0x0A can
+     * never be a continuation byte — so the consumed prefix decodes cleanly.</p>
+     *
+     * @param showAll when true, also surface lines/blocks normally hidden as noise (system
+     *                lines, redacted thinking, and any unrecognized type) as {@link Kind#SYSTEM}.
+     */
+    static Tail parseFrom(Path jsonl, long fromOffset, boolean showAll) throws IOException {
+        long size = Files.size(jsonl);
+        if (fromOffset < 0) fromOffset = 0;
+        if (fromOffset >= size) return new Tail(List.of(), fromOffset);
+
+        try (FileChannel ch = FileChannel.open(jsonl, StandardOpenOption.READ)) {
+            ch.position(fromOffset);
+            int len = (int) Math.min(size - fromOffset, Integer.MAX_VALUE);
+            ByteBuffer bb = ByteBuffer.allocate(len);
+            while (bb.hasRemaining() && ch.read(bb) >= 0) { /* fill */ }
+            int read = bb.position();
+            byte[] buf = bb.array();
+
+            int lastNl = -1;
+            for (int i = read - 1; i >= 0; i--) {
+                if (buf[i] == '\n') { lastNl = i; break; }
             }
+            if (lastNl < 0) return new Tail(List.of(), fromOffset); // no complete line yet
 
-            switch (node.path("type").asText("")) {
-                case "summary" -> {
-                    String s = node.path("summary").asText("");
-                    if (!s.isEmpty()) entries.add(new Entry(Kind.SUMMARY, s, null, null, false));
+            int consumed = lastNl + 1;
+            String text = new String(buf, 0, consumed, StandardCharsets.UTF_8);
+            List<Entry> entries = new ArrayList<>();
+            int start = 0;
+            while (start < text.length()) {
+                int nl = text.indexOf('\n', start);
+                if (nl < 0) break;
+                parseLine(text.substring(start, nl), showAll, entries);
+                start = nl + 1;
+            }
+            return new Tail(entries, fromOffset + consumed);
+        }
+    }
+
+    /** Parse a single JSONL line into zero or more entries. Malformed lines are skipped. */
+    private static void parseLine(String line, boolean showAll, List<Entry> out) {
+        if (line.isBlank()) return;
+        JsonNode node;
+        try {
+            node = mapper.readTree(line);
+        } catch (Exception e) {
+            return; // skip non-JSON / partial lines
+        }
+
+        String type = node.path("type").asText("");
+        switch (type) {
+            case "summary" -> {
+                String s = node.path("summary").asText("");
+                if (!s.isEmpty()) out.add(new Entry(Kind.SUMMARY, s, null, null, false));
+            }
+            case "user" -> parseUser(node.path("message").path("content"), showAll, out);
+            case "assistant" -> parseAssistant(node.path("message").path("content"), showAll, out);
+            case "system" -> {
+                if (showAll) out.add(new Entry(Kind.SYSTEM, systemText(node), "system", null, false));
+            }
+            default -> {
+                // file-history-snapshot / queue-operation / bridge-session / future types.
+                if (showAll) {
+                    String label = type.isEmpty() ? "(no type)" : type;
+                    out.add(new Entry(Kind.SYSTEM, label + ": " + snippet(node), label, null, false));
                 }
-                case "user" -> parseUser(node.path("message").path("content"), entries);
-                case "assistant" -> parseAssistant(node.path("message").path("content"), entries);
-                default -> { /* system / file-history-snapshot / queue-operation: skip noise */ }
             }
         }
-        return entries;
     }
 
     /** User content is either a plain prompt string or an array of tool_result blocks. */
-    private static void parseUser(JsonNode content, List<Entry> out) {
+    private static void parseUser(JsonNode content, boolean showAll, List<Entry> out) {
         if (content.isTextual()) {
             out.add(new Entry(Kind.USER, content.asText(""), null, null, false));
             return;
         }
         if (content.isArray()) {
             for (JsonNode block : content) {
-                switch (block.path("type").asText("")) {
+                String bt = block.path("type").asText("");
+                switch (bt) {
                     case "text" -> out.add(new Entry(Kind.USER, block.path("text").asText(""), null, null, false));
                     case "tool_result" -> out.add(new Entry(Kind.TOOL_RESULT,
                             textOf(block.path("content")), null,
                             block.path("tool_use_id").asText(""),
                             block.path("is_error").asBoolean(false)));
-                    default -> { /* ignore */ }
+                    default -> {
+                        if (showAll) out.add(new Entry(Kind.SYSTEM,
+                                "user block: " + (bt.isEmpty() ? snippet(block) : bt), bt, null, false));
+                    }
                 }
             }
         }
     }
 
     /** Assistant content is an array of text / thinking / tool_use blocks. */
-    private static void parseAssistant(JsonNode content, List<Entry> out) {
+    private static void parseAssistant(JsonNode content, boolean showAll, List<Entry> out) {
         if (!content.isArray()) return;
         for (JsonNode block : content) {
-            switch (block.path("type").asText("")) {
+            String bt = block.path("type").asText("");
+            switch (bt) {
                 case "text" -> out.add(new Entry(Kind.ASSISTANT, block.path("text").asText(""), null, null, false));
                 case "thinking" -> {
                     // Claude Code often stores only the encrypted `signature` and leaves `thinking`
-                    // empty (redacted thinking). Skip those — there is no text to show.
+                    // empty (redacted thinking). Hidden by default; a placeholder when showAll.
                     String thinking = block.path("thinking").asText("");
-                    if (!thinking.isBlank()) out.add(new Entry(Kind.THINKING, thinking, null, null, false));
+                    if (!thinking.isBlank()) {
+                        out.add(new Entry(Kind.THINKING, thinking, null, null, false));
+                    } else if (showAll) {
+                        out.add(new Entry(Kind.THINKING, "(redacted thinking)", null, null, false));
+                    }
                 }
                 case "tool_use" -> out.add(new Entry(Kind.TOOL_USE,
                         block.path("input").toString(),
                         block.path("name").asText(""),
                         block.path("id").asText(""), false));
-                default -> { /* ignore other block kinds */ }
+                default -> {
+                    if (showAll) out.add(new Entry(Kind.SYSTEM,
+                            "assistant block: " + (bt.isEmpty() ? snippet(block) : bt), bt, null, false));
+                }
             }
         }
+    }
+
+    /** Best-effort human text for a system line: its content/text, else a raw snippet. */
+    private static String systemText(JsonNode node) {
+        JsonNode c = node.path("content");
+        if (!c.isMissingNode() && !c.isNull()) {
+            String t = textOf(c);
+            if (!t.isEmpty()) return t;
+        }
+        String t = node.path("text").asText("");
+        return !t.isEmpty() ? t : snippet(node);
+    }
+
+    /** A short raw-JSON preview, capped so a verbose line can't flood the view. */
+    private static String snippet(JsonNode node) {
+        String raw = node.toString();
+        return raw.length() > 500 ? raw.substring(0, 500) + "..." : raw;
     }
 
     /** A tool_result/content node may be a string or an array of {type:text,text:...} blocks. */
