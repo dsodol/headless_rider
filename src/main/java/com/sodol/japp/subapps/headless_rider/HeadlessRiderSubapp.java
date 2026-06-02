@@ -31,7 +31,6 @@ public class HeadlessRiderSubapp extends Subapp implements DS_SingleRowCfg {
 
     private final Map<String, HeadlessRiderFrame> openFrames = new HashMap<>();
     private final Map<String, ClaudeCodeUiFrame> openCcFrames = new HashMap<>();
-    private int nextDisplayNumber = 1;
 
     private static final String CHATS_DIR = "data_runtime/headless_rider_chats";
 
@@ -422,9 +421,10 @@ public class HeadlessRiderSubapp extends Subapp implements DS_SingleRowCfg {
         }
 
         String uuid = UUID.randomUUID().toString();
-        int displayNum = nextDisplayNumber++;
         SessionKind kind = dialog.getSessionKind();
         String wd = dialog.getWorkingDirectory().toString();
+        // Persisted per-project session number (addSession() below assigns this same value).
+        int displayNum = sessionIndex != null ? sessionIndex.getOrCreateProject(wd).nextSessionNumber : 1;
         List<String> seedDirs = sessionIndex != null ? sessionIndex.getDefaultMcpDirs(wd) : null;
 
         ContentFrame frame;
@@ -514,7 +514,8 @@ public class HeadlessRiderSubapp extends Subapp implements DS_SingleRowCfg {
 
         String chatName = chatNameOverride != null ? chatNameOverride : deriveNameFromText(text, 6);
         String uuid = UUID.randomUUID().toString();
-        int displayNum = nextDisplayNumber++;
+        // Persisted per-project session number (addSession() below assigns this same value).
+        int displayNum = sessionIndex != null ? sessionIndex.getOrCreateProject(dirStr).nextSessionNumber : 1;
 
         HeadlessRiderFrame frame = new HeadlessRiderFrame(this);
         frame.setFrameUuid(uuid);
@@ -617,7 +618,7 @@ public class HeadlessRiderSubapp extends Subapp implements DS_SingleRowCfg {
             return;
         }
 
-        int displayNum = nextDisplayNumber++;
+        int displayNum = entry.sessionNumber;
 
         if (kind == SessionKind.CC_UI) {
             ClaudeCodeUiFrame frame = new ClaudeCodeUiFrame(this);
@@ -655,7 +656,8 @@ public class HeadlessRiderSubapp extends Subapp implements DS_SingleRowCfg {
                 return existing;
             }
 
-            int displayNum = nextDisplayNumber++;
+            SessionIndex.SessionEntry entry = sessionIndex != null ? sessionIndex.findBySessionId(uuid) : null;
+            int displayNum = entry != null ? entry.sessionNumber : 0;
 
             ClaudeCodeUiFrame frame = new ClaudeCodeUiFrame(this);
             frame.setFrameUuid(uuid);
@@ -683,7 +685,8 @@ public class HeadlessRiderSubapp extends Subapp implements DS_SingleRowCfg {
             return existing;
         }
 
-        int displayNum = nextDisplayNumber++;
+        SessionIndex.SessionEntry entry = sessionIndex != null ? sessionIndex.findBySessionId(uuid) : null;
+        int displayNum = entry != null ? entry.sessionNumber : 0;
 
         HeadlessRiderFrame frame = new HeadlessRiderFrame(this);
         frame.setFrameUuid(uuid);

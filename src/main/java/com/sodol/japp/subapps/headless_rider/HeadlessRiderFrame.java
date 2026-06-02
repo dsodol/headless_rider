@@ -430,7 +430,16 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
 
     @Override
     public String getTitle() {
-        return "#" + displayNumber + " " + (chatName != null ? chatName : "Chat");
+        String name = chatName != null ? chatName : "Chat";
+        String proj = projectName();
+        return proj.isEmpty() ? ("#" + displayNumber + " " + name) : (proj + " #" + displayNumber + " " + name);
+    }
+
+    /** Working-directory folder name, used as the project label in the title; "" if unknown. */
+    private String projectName() {
+        if (workingDirectory == null) return "";
+        Path leaf = Path.of(workingDirectory).getFileName();
+        return leaf != null ? leaf.toString() : workingDirectory;
     }
 
     @Override
@@ -516,8 +525,11 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
 
         // Toolbar
         Composite toolbar = new Composite(this, SWT.BORDER);
-        toolbar.setLayout(new GridLayout(3, false));
+        toolbar.setLayout(new GridLayout(4, false));
         toolbar.setLayoutData(new GridData(SWT.FILL, SWT.TOP, true, false));
+
+        Label nameLabel = new Label(toolbar, SWT.NONE);
+        nameLabel.setText("#" + displayNumber + " " + (chatName != null ? chatName : "Chat"));
 
         Label wdLabel = new Label(toolbar, SWT.NONE);
         wdLabel.setText(wd.toString());
