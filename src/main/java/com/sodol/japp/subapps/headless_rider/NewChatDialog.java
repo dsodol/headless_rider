@@ -31,6 +31,7 @@ public class NewChatDialog {
     private boolean appendSystemPrompt;
     private boolean debug;
     private List<String> allowedTools = CcBuiltinTools.DEFAULT;
+    private boolean channelEnabled = false;
     private SessionKind sessionKind = SessionKind.HR;
     private boolean ok;
 
@@ -209,6 +210,11 @@ public class NewChatDialog {
                 CcBuiltinTools.DEFAULT);
         toolsSelector.setLayoutData(new GridData(SWT.FILL, SWT.FILL, true, true));
 
+        // Channel: let the app push messages into the running CC session (CC UI only).
+        Button channelCheck = new Button(toolsPanel, SWT.CHECK);
+        channelCheck.setText("Enable channel (let the app push messages into this CC session)");
+        channelCheck.setLayoutData(new GridData(SWT.FILL, SWT.BOTTOM, true, false));
+
         // ---- Button bar (below the tabs) ----
         Composite buttonBar = new Composite(shell, SWT.NONE);
         buttonBar.setLayoutData(new GridData(SWT.RIGHT, SWT.CENTER, true, false));
@@ -240,6 +246,7 @@ public class NewChatDialog {
             appendSystemPrompt = appendCheck.getSelection();
             debug = debugCheck.getSelection();
             allowedTools = toolsSelector.getSelected();
+            channelEnabled = channelCheck.getSelection();
             return true;
         };
 
@@ -330,6 +337,11 @@ public class NewChatDialog {
     /** The allowed Claude Code built-in tools chosen on the Tools tab. */
     public List<String> getAllowedTools() {
         return allowedTools;
+    }
+
+    /** Whether the app-to-CC channel was enabled on the Tools tab (CC UI sessions). */
+    public boolean getChannelEnabled() {
+        return channelEnabled;
     }
 
     /** Which runner the user chose ("HR Session" vs "CC UI Session" button). */

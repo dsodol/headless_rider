@@ -4,7 +4,6 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.sodol.dscw.mcp.generic.McpBackendSettingsCfg;
 import com.sodol.dscw.mcp.generic.McpContext;
-import com.sodol.dscw.mcp.generic.McpServerBackend;
 import com.sodol.infra.SandboxRegistryRealPaths;
 import com.sodol.japp.core.*;
 import com.sodol.japp.core.cfg.DS_ORM;
@@ -48,7 +47,8 @@ public class HeadlessRiderSubapp extends Subapp implements DS_SingleRowCfg {
     private MenuItem editPromptsMenuItem;
     private SessionIndex sessionIndex;
     private SessionListFrame sessionListFrame;
-    private McpServerBackend mcpServer;
+    private HrMcpServerBackend mcpServer;
+    private final ChannelHub channelHub = new ChannelHub();
     private SystemPromptLibrary promptLibrary;
     private AddinHttpsServer addinServer;
 
@@ -86,7 +86,7 @@ public class HeadlessRiderSubapp extends Subapp implements DS_SingleRowCfg {
             public boolean isAuthEnabled() { return false; }
         };
 
-        mcpServer = new McpServerBackend(settings, "HeadlessRiderMcp", "1.0.0",
+        mcpServer = new HrMcpServerBackend(settings, "HeadlessRiderMcp", "1.0.0",
                 "MCP server for HeadlessRider chat sessions");
         try {
             mcpServer.start();
@@ -131,6 +131,11 @@ public class HeadlessRiderSubapp extends Subapp implements DS_SingleRowCfg {
         McpContext ctx = mcpServer.getOrCreateContext(sessionId);
         HeadlessRiderTools.registerTools(ctx, registry, app.getDisplay());
 
+        // Mount the per-session channel poll endpoint (/<uuid>/channel) on the same
+        // HTTP server. Harmless for HR-frame sessions (nothing polls it); used by the
+        // CC UI frame's hr-channel stdio server to drain app->CC pushes.
+        mcpServer.registerChannelEndpoint(sessionId, channelHub.handlerFor(sessionId));
+
         log.info("Created MCP context for session {} with {} roots", sessionId, allRoots.size());
     }
 
@@ -138,6 +143,10 @@ public class HeadlessRiderSubapp extends Subapp implements DS_SingleRowCfg {
      * Remove the MCP context for a closed session.
      */
     public void removeSessionContext(String sessionId) {
+        if (mcpServer != null) {
+            mcpServer.removeChannelEndpoint(sessionId);
+        }
+        channelHub.removeSession(sessionId);
         // McpServerStandalone doesn't expose context removal directly,
         // but the context will be garbage-collected when the server stops.
         // For now, just log.
@@ -432,6 +441,7 @@ public class HeadlessRiderSubapp extends Subapp implements DS_SingleRowCfg {
             f.setDebug(dialog.isDebug());
             f.setDefaultMcpDirsToSeed(seedDirs);
             f.setAllowedBuiltinTools(dialog.getAllowedTools());
+            f.setChannelEnabled(dialog.getChannelEnabled());
             f.createContent();
             openCcFrames.put(uuid, f);
             frame = f;
@@ -704,6 +714,11 @@ public class HeadlessRiderSubapp extends Subapp implements DS_SingleRowCfg {
 
     public Map<String, HeadlessRiderFrame> getOpenFrames() {
         return openFrames;
+    }
+
+    /** Push a message into a session's channel (app -> Claude Code). Safe from any thread. */
+    public void pushChannelMessage(String sessionId, String content, Map<String, String> meta) {
+        channelHub.push(sessionId, content, meta);
     }
 
     /**

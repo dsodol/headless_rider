@@ -86,6 +86,10 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
     // Stored in the session-file header (not @DS_ORM); editable from Properties, effective
     // after the next resume. Defaults to the historical read-mostly set.
     private List<String> allowedTools = CcBuiltinTools.DEFAULT;
+    // App->CC channel: when on, a per-session hr-channel stdio MCP server is added to the
+    // CLI mcp-config and CC is launched with --dangerously-load-development-channels so it
+    // registers the channel. Stored in the header (not @DS_ORM); effective after next resume.
+    private boolean channelEnabled = false;
 
     private Path sessionFile;
     private SessionMcpConfig mcpConfig;
@@ -114,6 +118,7 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
     // Properties launch summary + the claude.ai bridge session discovered from the transcript.
     private org.eclipse.swt.widgets.Text infoText;
     private org.eclipse.swt.widgets.Text toolsText; // current allowed built-in tools (Properties)
+    private org.eclipse.swt.widgets.Text channelInput; // Properties: app->CC channel push box
     private String propertiesInfo;
     private volatile String bridgeSessionId;
     private Thread bridgeWaiter;
@@ -142,6 +147,7 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
     public void setAppendSystemPrompt(boolean appendSystemPrompt) { this.appendSystemPrompt = appendSystemPrompt; }
     public void setDefaultMcpDirsToSeed(List<String> dirs) { this.defaultMcpDirsToSeed = dirs; }
     public void setAllowedBuiltinTools(List<String> tools) { this.allowedTools = CcBuiltinTools.sanitize(tools); }
+    public void setChannelEnabled(boolean channelEnabled) { this.channelEnabled = channelEnabled; }
 
     @Override
     public String getTitle() {
@@ -314,6 +320,50 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
             }
         });
         renderToolsLine();
+
+        // Channel on/off for this session — works for any session, new or existing.
+        // Rewrites the header + cli mcp-config; effective after the next resume, since the
+        // launch flag and mcp-config are read when CC starts.
+        Button channelToggle = new Button(props, SWT.CHECK);
+        channelToggle.setText("Enable channel (app->CC push; effective after next resume)");
+        GridData channelToggleData = new GridData(SWT.LEFT, SWT.TOP, false, false);
+        channelToggleData.horizontalSpan = 2;
+        channelToggle.setLayoutData(channelToggleData);
+        channelToggle.setSelection(channelEnabled);
+        channelToggle.addListener(SWT.Selection, e -> {
+            channelEnabled = channelToggle.getSelection();
+            updateHeaderChannelEnabled(channelEnabled);
+            HeadlessRiderSubapp hrSub = (HeadlessRiderSubapp) getOwnerSubapp();
+            mcpCliConfigFile = writeMcpCliConfig(sessionFile, hrSub.getMcpPort(), frameUuid);
+            if (channelInput != null && !channelInput.isDisposed()) {
+                channelInput.setMessage(channelEnabled
+                        ? "Type a message, press Send"
+                        : "(enable the channel for this session first)");
+            }
+        });
+
+        // Channel test hook: push a message into the running CC session (app -> CC).
+        Label channelLabel = new Label(props, SWT.NONE);
+        channelLabel.setText("Push to CC (channel):");
+        GridData channelLabelData = new GridData(SWT.LEFT, SWT.TOP, false, false);
+        channelLabelData.horizontalSpan = 2;
+        channelLabel.setLayoutData(channelLabelData);
+
+        channelInput = new org.eclipse.swt.widgets.Text(props, SWT.BORDER);
+        channelInput.setLayoutData(new GridData(SWT.FILL, SWT.TOP, true, false));
+        channelInput.setMessage(channelEnabled
+                ? "Type a message, press Send"
+                : "(enable the channel for this session first)");
+
+        Button channelSend = new Button(props, SWT.PUSH);
+        channelSend.setText("Send");
+        channelSend.setLayoutData(new GridData(SWT.LEFT, SWT.TOP, false, false));
+        channelSend.addListener(SWT.Selection, e -> {
+            String text = channelInput.getText().trim();
+            if (text.isEmpty()) return;
+            ((HeadlessRiderSubapp) getOwnerSubapp()).pushChannelMessage(frameUuid, text, java.util.Map.of());
+            channelInput.setText("");
+        });
 
         Label dirsLabel = new Label(props, SWT.NONE);
         dirsLabel.setText("MCP Directories:");
@@ -491,6 +541,30 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
         }
     }
 
+    /**
+     * Rewrite the session-file header's {@code channelEnabled} flag in place, preserving line 0's
+     * other fields and any subsequent lines. Takes effect on the next resume: the channel's
+     * mcp-config entry and the {@code --dangerously-load-development-channels} launch flag are
+     * built when CC starts, so a running session must be reopened to pick up the change.
+     */
+    private void updateHeaderChannelEnabled(boolean enabled) {
+        if (sessionFile == null) return;
+        try {
+            List<String> lines = Files.readAllLines(sessionFile, StandardCharsets.UTF_8);
+            if (lines.isEmpty()) return;
+            ObjectNode header = (ObjectNode) mapper.readTree(lines.get(0));
+            header.put("channelEnabled", enabled);
+            StringBuilder sb = new StringBuilder(mapper.writeValueAsString(header)).append('\n');
+            for (int i = 1; i < lines.size(); i++) {
+                sb.append(lines.get(i)).append('\n');
+            }
+            Files.writeString(sessionFile, sb.toString(), StandardCharsets.UTF_8);
+            log.info("CC UI #{}: updated channelEnabled in header -> {}", displayNumber, enabled);
+        } catch (Exception e) {
+            log.error("Failed to update channelEnabled in header: {}", sessionFile, e);
+        }
+    }
+
     // =========================================================================
     // Command construction
     // =========================================================================
@@ -527,6 +601,12 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
 
         // Auto-approve the same built-in selection plus the hr-mcp bridge tools.
         cmd.append(" --allowed-tools ").append(q(CcBuiltinTools.allowedToolsFlag(allowedTools)));
+
+        // Channel: register the hr-channel MCP server (added to the mcp-config) as a channel.
+        // Custom channels aren't allowlisted, so the development flag is required.
+        if (channelEnabled) {
+            cmd.append(" --dangerously-load-development-channels server:hr-channel");
+        }
 
         if (systemPrompt != null && !systemPrompt.trim().isEmpty()) {
             Path promptFile = sessionFile.resolveSibling(sessionFile.getFileName() + "_sysprompt.txt");
@@ -619,6 +699,7 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
             header.put("debug", debug);
             header.put("appendSystemPrompt", appendSystemPrompt);
             header.set("allowedTools", mapper.valueToTree(CcBuiltinTools.sanitize(allowedTools)));
+            header.put("channelEnabled", channelEnabled);
             Files.writeString(file, mapper.writeValueAsString(header) + "\n", StandardCharsets.UTF_8);
             log.info("Created CC UI session file: {}", file);
             return file;
@@ -643,6 +724,7 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
             if (pm != null) permissionMode = pm;
             debug = h.path("debug").asBoolean(debug);
             appendSystemPrompt = h.path("appendSystemPrompt").asBoolean(appendSystemPrompt);
+            channelEnabled = h.path("channelEnabled").asBoolean(channelEnabled);
             JsonNode toolsNode = h.path("allowedTools");
             if (toolsNode.isArray()) {
                 List<String> tools = new ArrayList<>();
@@ -702,11 +784,15 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
             String name = sessionFilePath.getFileName().toString();
             String cliName = name.replaceFirst("\\.json$", "_cli_mcp.json");
             Path file = sessionFilePath.getParent().resolve(cliName);
+            ObjectNode mcpServers = mapper.createObjectNode();
             String url = "http://localhost:" + port + "/" + uuid + "/mcp";
-            String json = mapper.writerWithDefaultPrettyPrinter().writeValueAsString(
-                    mapper.createObjectNode().set("mcpServers",
-                            mapper.createObjectNode().set("hr-mcp",
-                                    mapper.createObjectNode().put("type", "http").put("url", url))));
+            mcpServers.set("hr-mcp", mapper.createObjectNode().put("type", "http").put("url", url));
+            if (channelEnabled) {
+                mcpServers.set("hr-channel", channelServerConfig(port, uuid));
+            }
+            ObjectNode root = mapper.createObjectNode();
+            root.set("mcpServers", mcpServers);
+            String json = mapper.writerWithDefaultPrettyPrinter().writeValueAsString(root);
             Files.writeString(file, json, StandardCharsets.UTF_8);
             log.debug("Wrote CLI MCP config: {}", file);
             return file;
@@ -714,6 +800,33 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
             log.error("Failed to write CLI MCP config", e);
             return null;
         }
+    }
+
+    /**
+     * Build the stdio mcp-config entry for the {@code hr-channel} server: a fresh JVM
+     * running {@link com.sodol.headless_rider.channel.ChannelMcpServerMain}, reusing this
+     * app's java executable and classpath so it loads the same compiled classes. The
+     * channel server polls {@code http://localhost:<port>/<uuid>/channel} for app pushes.
+     */
+    private ObjectNode channelServerConfig(int port, String uuid) {
+        String javaExe = Path.of(System.getProperty("java.home"), "bin", "java").toString();
+        String classpath = System.getProperty("java.class.path");
+        String wdStr = workingDirectory != null ? workingDirectory : getApp().getWorkingDirectory().toString();
+
+        ObjectNode entry = mapper.createObjectNode();
+        entry.put("command", javaExe);
+        var argsArr = entry.putArray("args");
+        argsArr.add("--enable-native-access=ALL-UNNAMED");
+        argsArr.add("-cp");
+        argsArr.add(classpath);
+        argsArr.add("com.sodol.headless_rider.channel.ChannelMcpServerMain");
+        argsArr.add("--session-id");
+        argsArr.add(uuid);
+        argsArr.add("--app-url");
+        argsArr.add("http://localhost:" + port);
+        argsArr.add("--wd");
+        argsArr.add(wdStr);
+        return entry;
     }
 
     // =========================================================================
