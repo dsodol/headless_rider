@@ -248,14 +248,14 @@ public class ClaudeCodeSession {
                 cmd.add(mcpConfigPath);
             }
             cmd.add("--tools");
-            cmd.add("Read,Edit,WebSearch");
+            cmd.add("Read,Edit,WebFetch,WebSearch");
             cmd.add("--allowed-tools");
-            cmd.add("Read Edit WebSearch mcp__hr-mcp__*");
+            cmd.add("Read Edit WebFetch WebSearch mcp__hr-mcp__*");
         } else {
             cmd.add("--tools");
-            cmd.add("Read,Edit,WebSearch");
+            cmd.add("Read,Edit,WebFetch,WebSearch");
             cmd.add("--allowed-tools");
-            cmd.add("Read Edit WebSearch");
+            cmd.add("Read Edit WebFetch WebSearch");
         }
 
         if (systemPrompt != null && !systemPrompt.trim().isEmpty()) {
