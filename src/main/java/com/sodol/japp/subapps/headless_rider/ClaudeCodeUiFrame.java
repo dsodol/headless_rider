@@ -82,6 +82,10 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
     private String permissionMode = DEFAULT_PERMISSION_MODE;
     private boolean debug = false; // pass the CLI's --debug flag (CC writes its own debug log)
     private boolean appendSystemPrompt; // false = replace (--system-prompt-file)
+    // Allowed Claude Code built-in tools — drives --tools / --allowed-tools at launch.
+    // Stored in the session-file header (not @DS_ORM); editable from Properties, effective
+    // after the next resume. Defaults to the historical read-mostly set.
+    private List<String> allowedTools = CcBuiltinTools.DEFAULT;
 
     private Path sessionFile;
     private SessionMcpConfig mcpConfig;
@@ -109,6 +113,7 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
 
     // Properties launch summary + the claude.ai bridge session discovered from the transcript.
     private org.eclipse.swt.widgets.Text infoText;
+    private org.eclipse.swt.widgets.Text toolsText; // current allowed built-in tools (Properties)
     private String propertiesInfo;
     private volatile String bridgeSessionId;
     private Thread bridgeWaiter;
@@ -136,6 +141,7 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
     public void setDebug(boolean debug) { this.debug = debug; }
     public void setAppendSystemPrompt(boolean appendSystemPrompt) { this.appendSystemPrompt = appendSystemPrompt; }
     public void setDefaultMcpDirsToSeed(List<String> dirs) { this.defaultMcpDirsToSeed = dirs; }
+    public void setAllowedBuiltinTools(List<String> tools) { this.allowedTools = CcBuiltinTools.sanitize(tools); }
 
     @Override
     public String getTitle() {
@@ -282,6 +288,32 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
         infoText.setLayoutData(infoData);
         propertiesInfo = buildPropertiesInfo(command, wdStr, resume);
         renderBridgeIdLine();
+
+        // Allowed built-in tools: report + edit (effective after next resume).
+        Label toolsLabel = new Label(props, SWT.NONE);
+        toolsLabel.setText("Built-in tools:");
+        GridData toolsLabelData = new GridData(SWT.LEFT, SWT.TOP, false, false);
+        toolsLabelData.horizontalSpan = 2;
+        toolsLabel.setLayoutData(toolsLabelData);
+
+        toolsText = new org.eclipse.swt.widgets.Text(props,
+                SWT.BORDER | SWT.MULTI | SWT.READ_ONLY | SWT.WRAP);
+        GridData toolsData = new GridData(SWT.FILL, SWT.TOP, true, false);
+        toolsData.heightHint = 40;
+        toolsText.setLayoutData(toolsData);
+
+        Button editToolsButton = new Button(props, SWT.PUSH);
+        editToolsButton.setText("Edit Tools...");
+        editToolsButton.setLayoutData(new GridData(SWT.LEFT, SWT.TOP, false, false));
+        editToolsButton.addListener(SWT.Selection, e -> {
+            List<String> chosen = new BuiltinToolsDialog(getShell(), allowedTools).open();
+            if (chosen != null) {
+                allowedTools = CcBuiltinTools.sanitize(chosen);
+                updateHeaderAllowedTools(allowedTools);
+                renderToolsLine();
+            }
+        });
+        renderToolsLine();
 
         Label dirsLabel = new Label(props, SWT.NONE);
         dirsLabel.setText("MCP Directories:");
@@ -430,6 +462,35 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
         infoText.setText(propertiesInfo + "\nBridge id   : " + val);
     }
 
+    /** (Re)render the Properties built-in-tools line with the current allowed set. */
+    private void renderToolsLine() {
+        if (toolsText == null || toolsText.isDisposed()) return;
+        toolsText.setText(CcBuiltinTools.displayList(allowedTools) + "\n(effective after next resume)");
+    }
+
+    /**
+     * Rewrite the session-file header's {@code allowedTools} field in place, preserving line 0's
+     * other fields and all subsequent marker lines. The edit takes effect on the next resume,
+     * when {@link #restoreFromHeader()} reads it back.
+     */
+    private void updateHeaderAllowedTools(List<String> tools) {
+        if (sessionFile == null) return;
+        try {
+            List<String> lines = Files.readAllLines(sessionFile, StandardCharsets.UTF_8);
+            if (lines.isEmpty()) return;
+            ObjectNode header = (ObjectNode) mapper.readTree(lines.get(0));
+            header.set("allowedTools", mapper.valueToTree(CcBuiltinTools.sanitize(tools)));
+            StringBuilder sb = new StringBuilder(mapper.writeValueAsString(header)).append('\n');
+            for (int i = 1; i < lines.size(); i++) {
+                sb.append(lines.get(i)).append('\n');
+            }
+            Files.writeString(sessionFile, sb.toString(), StandardCharsets.UTF_8);
+            log.info("CC UI #{}: updated allowedTools in header -> {}", displayNumber, tools);
+        } catch (Exception e) {
+            log.error("Failed to update allowedTools in header: {}", sessionFile, e);
+        }
+    }
+
     // =========================================================================
     // Command construction
     // =========================================================================
@@ -442,8 +503,9 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
     private String buildCommand(boolean resume) {
         StringBuilder cmd = new StringBuilder("claude");
 
-        // --tools leads the command line, value quoted.
-        cmd.append(" --tools ").append(q("Read,Edit,WebSearch"));
+        // --tools leads the command line, value quoted. Built-in tool surface is configurable
+        // per session (see allowedTools); CcBuiltinTools sanitizes/falls back to a safe default.
+        cmd.append(" --tools ").append(q(CcBuiltinTools.toolsFlag(allowedTools)));
 
         if (model != null && !model.isEmpty()) {
             cmd.append(" --model ").append(model);
@@ -463,9 +525,8 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
             cmd.append(" --mcp-config ").append(q(mcpCliConfigFile.toString()));
         }
 
-        // Same tool policy as the headless ClaudeCodeSession: restrict the built-in
-        // surface (declared first, above) and auto-approve those + the hr-mcp tools.
-        cmd.append(" --allowed-tools ").append(q("Read Edit WebSearch mcp__hr-mcp__*"));
+        // Auto-approve the same built-in selection plus the hr-mcp bridge tools.
+        cmd.append(" --allowed-tools ").append(q(CcBuiltinTools.allowedToolsFlag(allowedTools)));
 
         if (systemPrompt != null && !systemPrompt.trim().isEmpty()) {
             Path promptFile = sessionFile.resolveSibling(sessionFile.getFileName() + "_sysprompt.txt");
@@ -557,6 +618,7 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
             if (permissionMode != null) header.put("permissionMode", permissionMode);
             header.put("debug", debug);
             header.put("appendSystemPrompt", appendSystemPrompt);
+            header.set("allowedTools", mapper.valueToTree(CcBuiltinTools.sanitize(allowedTools)));
             Files.writeString(file, mapper.writeValueAsString(header) + "\n", StandardCharsets.UTF_8);
             log.info("Created CC UI session file: {}", file);
             return file;
@@ -581,6 +643,12 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
             if (pm != null) permissionMode = pm;
             debug = h.path("debug").asBoolean(debug);
             appendSystemPrompt = h.path("appendSystemPrompt").asBoolean(appendSystemPrompt);
+            JsonNode toolsNode = h.path("allowedTools");
+            if (toolsNode.isArray()) {
+                List<String> tools = new ArrayList<>();
+                for (JsonNode t : toolsNode) tools.add(t.asText());
+                allowedTools = CcBuiltinTools.sanitize(tools);
+            }
         } catch (Exception e) {
             log.error("Failed to read CC UI session header: {}", sessionFile, e);
         }

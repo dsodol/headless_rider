@@ -12,7 +12,8 @@ import java.util.Map;
 import java.util.function.BooleanSupplier;
 
 /**
- * Dialog for creating a new chat. Captures chat name, working directory, and system prompt.
+ * Dialog for creating a new chat. Captures chat name, working directory, system prompt, and
+ * (on the Tools tab) the allowed Claude Code built-in tools for the session.
  */
 public class NewChatDialog {
 
@@ -29,6 +30,7 @@ public class NewChatDialog {
     private String model;
     private boolean appendSystemPrompt;
     private boolean debug;
+    private List<String> allowedTools = CcBuiltinTools.DEFAULT;
     private SessionKind sessionKind = SessionKind.HR;
     private boolean ok;
 
@@ -48,13 +50,23 @@ public class NewChatDialog {
     public boolean open() {
         Shell shell = new Shell(parentShell, SWT.DIALOG_TRIM | SWT.APPLICATION_MODAL | SWT.RESIZE);
         shell.setText("New Chat");
-        shell.setLayout(new GridLayout(3, false));
+        shell.setLayout(new GridLayout(1, false));
+
+        TabFolder tabFolder = new TabFolder(shell, SWT.TOP);
+        tabFolder.setLayoutData(new GridData(SWT.FILL, SWT.FILL, true, true));
+
+        // ---- General tab: the existing fields ----
+        TabItem generalTab = new TabItem(tabFolder, SWT.NONE);
+        generalTab.setText("General");
+        Composite general = new Composite(tabFolder, SWT.NONE);
+        general.setLayout(new GridLayout(3, false));
+        generalTab.setControl(general);
 
         // Chat name
-        Label nameLabel = new Label(shell, SWT.NONE);
+        Label nameLabel = new Label(general, SWT.NONE);
         nameLabel.setText("Name:");
 
-        Text nameText = new Text(shell, SWT.BORDER);
+        Text nameText = new Text(general, SWT.BORDER);
         GridData nameData = new GridData(SWT.FILL, SWT.CENTER, true, false);
         nameData.horizontalSpan = 2;
         nameText.setLayoutData(nameData);
@@ -64,16 +76,16 @@ public class NewChatDialog {
         }
 
         // Working directory
-        Label dirLabel = new Label(shell, SWT.NONE);
+        Label dirLabel = new Label(general, SWT.NONE);
         dirLabel.setText("Directory:");
 
-        Text dirText = new Text(shell, SWT.BORDER);
+        Text dirText = new Text(general, SWT.BORDER);
         dirText.setLayoutData(new GridData(SWT.FILL, SWT.CENTER, true, false));
         if (defaultDirectory != null) {
             dirText.setText(defaultDirectory.toString());
         }
 
-        Button browseButton = new Button(shell, SWT.PUSH);
+        Button browseButton = new Button(general, SWT.PUSH);
         browseButton.setText("Browse...");
         browseButton.addListener(SWT.Selection, e -> {
             DirectoryDialog dd = new DirectoryDialog(shell);
@@ -94,10 +106,10 @@ public class NewChatDialog {
         });
 
         // System prompt — library combo
-        Label promptLabel = new Label(shell, SWT.NONE);
+        Label promptLabel = new Label(general, SWT.NONE);
         promptLabel.setText("Prompt:");
 
-        Combo promptCombo = new Combo(shell, SWT.DROP_DOWN | SWT.READ_ONLY);
+        Combo promptCombo = new Combo(general, SWT.DROP_DOWN | SWT.READ_ONLY);
         GridData comboData = new GridData(SWT.FILL, SWT.CENTER, true, false);
         comboData.horizontalSpan = 2;
         promptCombo.setLayoutData(comboData);
@@ -108,11 +120,11 @@ public class NewChatDialog {
         }
 
         // System prompt — text area
-        Label promptTextLabel = new Label(shell, SWT.NONE);
+        Label promptTextLabel = new Label(general, SWT.NONE);
         promptTextLabel.setLayoutData(new GridData(SWT.LEFT, SWT.TOP, false, false));
         promptTextLabel.setText("");
 
-        Text promptText = new Text(shell, SWT.BORDER | SWT.MULTI | SWT.WRAP | SWT.V_SCROLL);
+        Text promptText = new Text(general, SWT.BORDER | SWT.MULTI | SWT.WRAP | SWT.V_SCROLL);
         GridData promptTextData = new GridData(SWT.FILL, SWT.FILL, true, true);
         promptTextData.horizontalSpan = 2;
         promptTextData.heightHint = 80;
@@ -143,10 +155,10 @@ public class NewChatDialog {
         }
 
         // Initial prompt
-        Label initialPromptLabel = new Label(shell, SWT.NONE);
+        Label initialPromptLabel = new Label(general, SWT.NONE);
         initialPromptLabel.setText("Initial:");
 
-        Text initialPromptText = new Text(shell, SWT.BORDER);
+        Text initialPromptText = new Text(general, SWT.BORDER);
         GridData initialData = new GridData(SWT.FILL, SWT.CENTER, true, false);
         initialData.horizontalSpan = 2;
         initialPromptText.setLayoutData(initialData);
@@ -155,10 +167,10 @@ public class NewChatDialog {
                 : "Hi, this is session start");
 
         // Model
-        Label modelLabel = new Label(shell, SWT.NONE);
+        Label modelLabel = new Label(general, SWT.NONE);
         modelLabel.setText("Model:");
 
-        Combo modelCombo = new Combo(shell, SWT.DROP_DOWN | SWT.READ_ONLY);
+        Combo modelCombo = new Combo(general, SWT.DROP_DOWN | SWT.READ_ONLY);
         GridData modelData = new GridData(SWT.FILL, SWT.CENTER, true, false);
         modelData.horizontalSpan = 2;
         modelCombo.setLayoutData(modelData);
@@ -167,28 +179,39 @@ public class NewChatDialog {
         modelCombo.select(0); // opus default
 
         // System prompt mode
-        new Label(shell, SWT.NONE); // spacer
-        Button appendCheck = new Button(shell, SWT.CHECK);
+        new Label(general, SWT.NONE); // spacer
+        Button appendCheck = new Button(general, SWT.CHECK);
         appendCheck.setText("Append to Claude Code default system prompt (default: replace)");
         GridData appendData = new GridData(SWT.FILL, SWT.CENTER, true, false);
         appendData.horizontalSpan = 2;
         appendCheck.setLayoutData(appendData);
 
         // Debug flag
-        new Label(shell, SWT.NONE); // spacer
-        Button debugCheck = new Button(shell, SWT.CHECK);
+        new Label(general, SWT.NONE); // spacer
+        Button debugCheck = new Button(general, SWT.CHECK);
         debugCheck.setText("Debug (pass --debug to Claude Code)");
         GridData debugData = new GridData(SWT.FILL, SWT.CENTER, true, false);
         debugData.horizontalSpan = 2;
         debugCheck.setLayoutData(debugData);
 
-        // Buttons
-        new Label(shell, SWT.NONE); // spacer
+        // ---- Tools tab: allowed built-in tools (consumed by CC UI sessions) ----
+        TabItem toolsTab = new TabItem(tabFolder, SWT.NONE);
+        toolsTab.setText("Tools");
+        Composite toolsPanel = new Composite(tabFolder, SWT.NONE);
+        toolsPanel.setLayout(new GridLayout(1, false));
+        toolsTab.setControl(toolsPanel);
 
+        Label toolsHint = new Label(toolsPanel, SWT.WRAP);
+        toolsHint.setText("Allowed Claude Code built-in tools (CC UI sessions).");
+        toolsHint.setLayoutData(new GridData(SWT.FILL, SWT.TOP, true, false));
+
+        BuiltinToolsSelector toolsSelector = new BuiltinToolsSelector(toolsPanel, SWT.NONE,
+                CcBuiltinTools.DEFAULT);
+        toolsSelector.setLayoutData(new GridData(SWT.FILL, SWT.FILL, true, true));
+
+        // ---- Button bar (below the tabs) ----
         Composite buttonBar = new Composite(shell, SWT.NONE);
-        GridData buttonBarData = new GridData(SWT.RIGHT, SWT.CENTER, false, false);
-        buttonBarData.horizontalSpan = 2;
-        buttonBar.setLayoutData(buttonBarData);
+        buttonBar.setLayoutData(new GridData(SWT.RIGHT, SWT.CENTER, true, false));
         buttonBar.setLayout(new GridLayout(3, true));
 
         // Shared validation + field capture; returns false (and focuses the offending
@@ -198,11 +221,13 @@ public class NewChatDialog {
             String d = dirText.getText().trim();
 
             if (n.isEmpty()) {
+                tabFolder.setSelection(0);
                 nameText.setFocus();
                 return false;
             }
 
             if (d.isEmpty() || !Files.isDirectory(Path.of(d))) {
+                tabFolder.setSelection(0);
                 dirText.setFocus();
                 return false;
             }
@@ -214,6 +239,7 @@ public class NewChatDialog {
             model = modelCombo.getText();
             appendSystemPrompt = appendCheck.getSelection();
             debug = debugCheck.getSelection();
+            allowedTools = toolsSelector.getSelected();
             return true;
         };
 
@@ -249,8 +275,8 @@ public class NewChatDialog {
 
         shell.setDefaultButton(hrButton);
         shell.pack();
-        shell.setMinimumSize(450, shell.getSize().y);
-        shell.setSize(450, shell.getSize().y);
+        shell.setMinimumSize(480, shell.getSize().y);
+        shell.setSize(480, shell.getSize().y);
 
         // Center on parent
         var parentBounds = parentShell.getBounds();
@@ -299,6 +325,11 @@ public class NewChatDialog {
     /** True if the session should pass the CLI's --debug flag. */
     public boolean isDebug() {
         return debug;
+    }
+
+    /** The allowed Claude Code built-in tools chosen on the Tools tab. */
+    public List<String> getAllowedTools() {
+        return allowedTools;
     }
 
     /** Which runner the user chose ("HR Session" vs "CC UI Session" button). */
