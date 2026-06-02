@@ -96,6 +96,7 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
     private Path mcpConfigFile;
     private Path mcpCliConfigFile;
     private TerminalControl terminal;
+    private volatile boolean devChannelWatchArmed; // one-shot: auto-confirm the dev-channel warning
     private org.eclipse.swt.widgets.List dirList;
     private List<String> defaultMcpDirsToSeed;
 
@@ -244,6 +245,7 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
         log.info("CC UI #{} launch: {}", displayNumber, command);
         terminal = new TerminalControl(tabFolder, getApp(), command, wd);
         termTab.setControl(terminal);
+        if (channelEnabled) armDevChannelAutoConfirm();
 
         // Transcript tab — mined from Claude Code's own JSONL records, rendered with the same
         // WebView2 surface HeadlessRiderFrame uses for its Messages tab (shared HTML + JS API).
@@ -651,6 +653,26 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
     /** Quote an argument for CreateProcessW (double-quote, escaping embedded quotes). */
     private static String q(String s) {
         return "\"" + s.replace("\"", "\\\"") + "\"";
+    }
+
+    /**
+     * One-shot auto-confirm for the "WARNING: Loading development channels" prompt that Claude
+     * Code shows at startup when launched with {@code --dangerously-load-development-channels}
+     * (only when the channel is enabled for this session). Scans terminal output; on detecting
+     * the warning it sends Enter and disarms. Disarms instead if the user types first.
+     */
+    private void armDevChannelAutoConfirm() {
+        final String warning = "Loading development channels";
+        devChannelWatchArmed = true;
+        terminal.setOnUserInput(() -> devChannelWatchArmed = false);
+        terminal.setOnOutput(() -> {
+            if (!devChannelWatchArmed) return;
+            if (terminal.getEngine().snapshotText().contains(warning)) {
+                devChannelWatchArmed = false;
+                terminal.getEngine().write("\r");
+                log.info("CC UI #{}: auto-confirmed dev-channel warning", displayNumber);
+            }
+        });
     }
 
     /** Read-only launch summary for the Properties tab: command line, system prompt, etc. */
