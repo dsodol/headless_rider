@@ -23,7 +23,7 @@ final class CcBuiltinTools {
             "WebFetch", "WebSearch", "TodoWrite", "BashOutput", "KillShell", "ExitPlanMode", "Skill");
 
     /** Default selection — the historical hardcoded set (read-mostly). */
-    static final List<String> DEFAULT = List.of("Read", "Edit", "WebFetch", "WebSearch");
+    static final List<String> DEFAULT = List.of("WebFetch", "WebSearch");
 
     /** The hr-mcp bridge tools are always auto-approved regardless of the built-in selection. */
     private static final String MCP_WILDCARD = "mcp__hr-mcp__*";
