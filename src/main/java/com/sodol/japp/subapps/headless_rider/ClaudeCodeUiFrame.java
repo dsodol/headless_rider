@@ -149,6 +149,7 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
     public void setDefaultMcpDirsToSeed(List<String> dirs) { this.defaultMcpDirsToSeed = dirs; }
     public void setAllowedBuiltinTools(List<String> tools) { this.allowedTools = CcBuiltinTools.sanitize(tools); }
     public void setChannelEnabled(boolean channelEnabled) { this.channelEnabled = channelEnabled; }
+    public boolean isChannelEnabled() { return channelEnabled; }
 
     @Override
     public String getTitle() {

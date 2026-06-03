@@ -25,7 +25,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
-public class HeadlessRiderSubapp extends Subapp implements DS_SingleRowCfg {
+public class HeadlessRiderSubapp extends Subapp implements DS_SingleRowCfg, SessionNotifier {
     private static final Logger log = LoggerFactory.getLogger(MethodHandles.lookup().lookupClass());
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
@@ -722,6 +722,25 @@ public class HeadlessRiderSubapp extends Subapp implements DS_SingleRowCfg {
     /** Push a message into a session's channel (app -> Claude Code). Safe from any thread. */
     public void pushChannelMessage(String sessionId, String content, Map<String, String> meta) {
         channelHub.push(sessionId, content, meta);
+    }
+
+    // ---- SessionNotifier: let other subapps (e.g. the TinyMCE editor) notify a CC session ----
+
+    @Override
+    public List<SessionNotifier.Target> listTargets() {
+        List<SessionNotifier.Target> targets = new ArrayList<>();
+        for (Map.Entry<String, ClaudeCodeUiFrame> e : openCcFrames.entrySet()) {
+            ClaudeCodeUiFrame frame = e.getValue();
+            if (frame.isChannelEnabled()) {
+                targets.add(new SessionNotifier.Target(e.getKey(), frame.getTitle()));
+            }
+        }
+        return targets;
+    }
+
+    @Override
+    public void notifyTarget(String targetId, String message) {
+        pushChannelMessage(targetId, message, Map.of());
     }
 
     /**
