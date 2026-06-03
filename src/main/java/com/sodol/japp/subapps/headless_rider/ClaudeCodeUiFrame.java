@@ -437,7 +437,8 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
         // Start the command once the control is laid out. Log the exact command
         // line here — this is the string handed to the ConPTY/CreateProcessW spawn.
         log.info("CC UI #{} executing: {}", displayNumber, command);
-        terminal.start();
+        // Auto-start disabled: the Claude Code process is no longer spawned on frame creation.
+        // terminal.start();
 
         // Record that this session's Claude id has been launched. Keeps the file at
         // >1 line so HeadlessRiderFrame (which resumes only when the file has more than
@@ -925,13 +926,14 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
     /** Append a batch of mined entries to the WebView via the shared message JS API. */
     private void renderEntries(List<CcTranscriptReader.Entry> entries) {
         for (CcTranscriptReader.Entry en : entries) {
+            String ts = HeadlessRiderFrame.toJs(en.meta());  // footer metadata line, or null
             switch (en.kind()) {
                 case USER -> execTranscript("addMsg('You:', 'role-user', "
-                        + HeadlessRiderFrame.toJs(en.text()) + ")");
+                        + HeadlessRiderFrame.toJs(en.text()) + ", false, " + ts + ")");
                 case ASSISTANT -> execTranscript("addMsgHtml('Claude:', 'role-assistant', "
-                        + HeadlessRiderFrame.toJs(HeadlessRiderFrame.renderMarkdown(en.text())) + ")");
+                        + HeadlessRiderFrame.toJs(HeadlessRiderFrame.renderMarkdown(en.text())) + ", false, " + ts + ")");
                 case THINKING -> execTranscript("addMsg('Thinking:', 'role-assistant', "
-                        + HeadlessRiderFrame.toJs(en.text()) + ")");
+                        + HeadlessRiderFrame.toJs(en.text()) + ", false, " + ts + ")");
                 case TOOL_USE -> execTranscript("addToolUse("
                         + HeadlessRiderFrame.toJs(en.toolName()) + ","
                         + HeadlessRiderFrame.toJs(en.text()) + ","
@@ -940,9 +942,12 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
                         + HeadlessRiderFrame.toJs(en.toolId()) + ","
                         + HeadlessRiderFrame.toJs(en.text()) + "," + en.isError() + ")");
                 case SUMMARY -> execTranscript("addMsg('Summary:', 'role-assistant', "
-                        + HeadlessRiderFrame.toJs(en.text()) + ", true)");
+                        + HeadlessRiderFrame.toJs(en.text()) + ", true, " + ts + ")");
                 case SYSTEM -> execTranscript("addMsg('System:', 'role-tool', "
-                        + HeadlessRiderFrame.toJs(en.text()) + ", true)");
+                        + HeadlessRiderFrame.toJs(en.text()) + ", true, " + ts + ")");
+                case CHANNEL -> execTranscript("addMsg("
+                        + HeadlessRiderFrame.toJs("Channel (" + en.toolName() + "):") + ", 'role-tool', "
+                        + HeadlessRiderFrame.toJs(en.text()) + ", false, " + ts + ")");
             }
         }
     }

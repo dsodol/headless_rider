@@ -119,6 +119,7 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
                 .tool-result { margin-top: 8px; padding-top: 8px; border-top: 1px dashed #ccc; }
                 .tool-error { color: #dc2626; }
                 .task-status { color: #888; font-size: 0.85em; font-style: italic; padding: 4px 0; }
+                .msg-meta { color: #888; font-size: 0.75em; font-weight: normal; margin-top: 6px; }
             </style>
             <style id="codeFontStyle"></style></head>
             <body><div id="chat"></div>
@@ -141,7 +142,7 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
                     t.textContent = '\\u25b6 ';
                 }
             }
-            function _mkMsg(role, roleClass, collapsed) {
+            function _mkMsg(role, roleClass, collapsed, meta) {
                 var d = document.createElement('div');
                 d.className = 'msg msg-' + roleClass.replace('role-', '');
                 var h = document.createElement('div');
@@ -160,26 +161,32 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
                 c.className = 'content';
                 if (collapsed) c.style.display = 'none';
                 d.appendChild(c);
+                if (meta) {
+                    var mt = document.createElement('div');
+                    mt.className = 'msg-meta';
+                    mt.textContent = meta;
+                    d.appendChild(mt);
+                }
                 return {root: d, content: c};
             }
-            function addMsg(role, roleClass, text, collapsed) {
+            function addMsg(role, roleClass, text, collapsed, meta) {
                 var stick = _atBottom();
-                var m = _mkMsg(role, roleClass, !!collapsed);
+                var m = _mkMsg(role, roleClass, !!collapsed, meta);
                 m.content.style.whiteSpace = 'pre-wrap';
                 m.content.textContent = text;
                 document.getElementById('chat').appendChild(m.root);
                 _maybeScroll(stick);
             }
-            function addMsgHtml(role, roleClass, html, collapsed) {
+            function addMsgHtml(role, roleClass, html, collapsed, meta) {
                 var stick = _atBottom();
-                var m = _mkMsg(role, roleClass, !!collapsed);
+                var m = _mkMsg(role, roleClass, !!collapsed, meta);
                 m.content.innerHTML = html;
                 document.getElementById('chat').appendChild(m.root);
                 _maybeScroll(stick);
             }
-            function startStream() {
+            function startStream(meta) {
                 var stick = _atBottom();
-                var m = _mkMsg('Claude:', 'role-assistant', false);
+                var m = _mkMsg('Claude:', 'role-assistant', false, meta);
                 var s = document.createElement('span');
                 s.id = 'stream';
                 m.content.style.whiteSpace = 'pre-wrap';
@@ -586,7 +593,7 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
                     }
                     // Auto-send initial prompt for new sessions
                     if (isNewSession && initialPrompt != null && !initialPrompt.isEmpty()) {
-                        appendUserMessage(initialPrompt);
+                        appendUserMessage(initialPrompt, nowDateTime());
                         appendSessionLine("{\"role\":\"user\",\"text\":" + toJs(initialPrompt) + "}");
                         sendPrompt(initialPrompt);
                     }
@@ -719,7 +726,7 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
                 String content = Files.readString(file, StandardCharsets.UTF_8);
                 String fileName = file.getFileName().toString();
                 String label = "Add file: " + fileName;
-                appendUserMessage(content, label, true);
+                appendUserMessage(content, label, true, nowDateTime());
                 appendSessionLine("{\"role\":\"user\",\"text\":" + toJs(content)
                         + ",\"msgType\":\"file\",\"label\":" + toJs(label) + "}");
                 if (!prompt.isEmpty()) prompt.append("\n\n");
@@ -730,7 +737,7 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
             }
         }
         if (text != null && !text.trim().isEmpty()) {
-            appendUserMessage(text);
+            appendUserMessage(text, nowDateTime());
             appendSessionLine("{\"role\":\"user\",\"text\":" + toJs(text) + "}");
             if (!prompt.isEmpty()) prompt.append("\n\n");
             prompt.append(text);
@@ -793,11 +800,11 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
 
     public void sendExternalMessage(String text, String msgType, String label) {
         if (msgType != null && label != null) {
-            appendUserMessage(text, label, true);
+            appendUserMessage(text, label, true, nowDateTime());
             appendSessionLine("{\"role\":\"user\",\"text\":" + toJs(text)
                     + ",\"msgType\":" + toJs(msgType) + ",\"label\":" + toJs(label) + "}");
         } else {
-            appendUserMessage(text);
+            appendUserMessage(text, nowDateTime());
             appendSessionLine("{\"role\":\"user\",\"text\":" + toJs(text) + "}");
         }
         sendPrompt(text);
@@ -970,16 +977,25 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
         messagesWebView.executeScript(script, null);
     }
 
-    private void appendUserMessage(String text) {
-        execMessages("addMsg('You:', 'role-user', " + toJs(text) + ")");
+    /** Local wall-clock date+time label for messages rendered live (replayed history passes null). */
+    private static final java.time.format.DateTimeFormatter MSG_DATETIME_FORMAT =
+            java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
+
+    private static String nowDateTime() {
+        return LocalDateTime.now().format(MSG_DATETIME_FORMAT);
     }
 
-    private void appendUserMessage(String text, String label, boolean collapsed) {
-        execMessages("addMsg(" + toJs(label) + ", 'role-user', " + toJs(text) + ", " + collapsed + ")");
+    private void appendUserMessage(String text, String ts) {
+        execMessages("addMsg('You:', 'role-user', " + toJs(text) + ", false, " + toJs(ts) + ")");
+    }
+
+    private void appendUserMessage(String text, String label, boolean collapsed, String ts) {
+        execMessages("addMsg(" + toJs(label) + ", 'role-user', " + toJs(text)
+                + ", " + collapsed + ", " + toJs(ts) + ")");
     }
 
     private void startAssistantStream() {
-        execMessages("startStream()");
+        execMessages("startStream(" + toJs(nowDateTime()) + ")");
         streamActive = true;
         streamBuffer = new StringBuilder();
     }
@@ -1008,7 +1024,7 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
     }
 
     private void appendError(String error) {
-        execMessages("addMsg('Error:', 'role-error', " + toJs(error) + ")");
+        execMessages("addMsg('Error:', 'role-error', " + toJs(error) + ", false, " + toJs(nowDateTime()) + ")");
     }
 
     private void appendToolUse(String toolName, String inputJson, String toolUseId) {
@@ -1140,9 +1156,9 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
                     String msgType = node.path("msgType").asText(null);
                     String label = node.path("label").asText(null);
                     if (msgType != null && label != null) {
-                        appendUserMessage(node.path("text").asText(""), label, true);
+                        appendUserMessage(node.path("text").asText(""), label, true, null);
                     } else {
-                        appendUserMessage(node.path("text").asText(""));
+                        appendUserMessage(node.path("text").asText(""), null);
                     }
                     continue;
                 }
