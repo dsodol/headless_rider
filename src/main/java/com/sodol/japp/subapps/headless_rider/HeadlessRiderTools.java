@@ -38,6 +38,7 @@ public class HeadlessRiderTools {
         ctx.addTool(() -> new ListDirTool(registry, false, null), ListDirTool.schema(registry));
         ctx.addTool(() -> new ReadFileTool(registry, null), ReadFileTool.schema());
         ctx.addTool(() -> new WriteFileTool(registry, null), WriteFileTool.schema());
+        ctx.addTool(() -> new EditFileTool(registry, null), EditFileTool.schema());
         ctx.addTool(() -> new CopyFileTool(registry, null), CopyFileTool.schema());
         ctx.addTool(() -> new MoveFileTool(registry, null), MoveFileTool.schema());
         ctx.addTool(() -> new RenameFileTool(registry, null), RenameFileTool.schema());
