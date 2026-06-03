@@ -118,6 +118,7 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
                 .tool-body { padding: 8px 10px; border-top: 1px solid #e0e0e0; margin: 0; white-space: pre-wrap; max-height: 400px; overflow-y: auto; font-size: 0.9em; }
                 .tool-result { margin-top: 8px; padding-top: 8px; border-top: 1px dashed #ccc; }
                 .tool-error { color: #dc2626; }
+                .tool-meta { color: #888; font-size: 0.75em; padding: 4px 10px; }
                 .task-status { color: #888; font-size: 0.85em; font-style: italic; padding: 4px 0; }
                 .msg-meta { color: #888; font-size: 0.75em; font-weight: normal; margin-top: 6px; }
             </style>
@@ -267,7 +268,7 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
                 } catch(e) {}
                 return name;
             }
-            function addToolUse(toolName, inputJson, toolUseId) {
+            function addToolUse(toolName, inputJson, toolUseId, meta) {
                 var d = document.createElement('div');
                 d.className = 'tool-block';
                 d.id = 'tool-' + toolUseId;
@@ -292,20 +293,32 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
                 try { body.textContent = 'Input: ' + JSON.stringify(JSON.parse(inputJson), null, 2); }
                 catch(e) { body.textContent = 'Input: ' + inputJson; }
                 d.appendChild(body);
+                if (meta) {
+                    var mt = document.createElement('div');
+                    mt.className = 'tool-meta';
+                    mt.textContent = meta;
+                    d.appendChild(mt);
+                }
                 var stick = _atBottom();
                 document.getElementById('chat').appendChild(d);
                 _maybeScroll(stick);
             }
-            function addToolResult(toolUseId, resultText, isError) {
+            function addToolResult(toolUseId, resultText, isError, meta) {
                 var block = document.getElementById('tool-' + toolUseId);
                 if (block) {
                     var body = block.querySelector('.tool-body');
                     var sep = document.createElement('div');
                     sep.className = 'tool-result' + (isError ? ' tool-error' : '');
                     sep.textContent = resultText;
+                    if (meta) {
+                        var mt = document.createElement('div');
+                        mt.className = 'tool-meta';
+                        mt.textContent = meta;
+                        sep.appendChild(mt);
+                    }
                     body.appendChild(sep);
                 } else {
-                    addMsg('Tool Result:', 'role-tool', resultText);
+                    addMsg('Tool Result:', 'role-tool', resultText, false, meta);
                 }
             }
             function addTaskStatus(text) {
@@ -839,14 +852,14 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
             public void onToolUse(String toolName, JsonNode input, String toolUseId) {
                 getDisplay().asyncExec(() -> {
                     if (renderedToolUseIds.add(toolUseId)) {
-                        appendToolUse(toolName, input.toString(), toolUseId);
+                        appendToolUse(toolName, input.toString(), toolUseId, nowDateTime());
                     }
                 });
             }
 
             @Override
             public void onToolResult(JsonNode message) {
-                getDisplay().asyncExec(() -> renderToolResult(message));
+                getDisplay().asyncExec(() -> renderToolResult(message, nowDateTime()));
             }
 
             @Override
@@ -1027,19 +1040,21 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
         execMessages("addMsg('Error:', 'role-error', " + toJs(error) + ", false, " + toJs(nowDateTime()) + ")");
     }
 
-    private void appendToolUse(String toolName, String inputJson, String toolUseId) {
-        execMessages("addToolUse(" + toJs(toolName) + "," + toJs(inputJson) + "," + toJs(toolUseId) + ")");
+    private void appendToolUse(String toolName, String inputJson, String toolUseId, String meta) {
+        execMessages("addToolUse(" + toJs(toolName) + "," + toJs(inputJson) + ","
+                + toJs(toolUseId) + "," + toJs(meta) + ")");
     }
 
-    private void appendToolResult(String toolUseId, String resultText, boolean isError) {
-        execMessages("addToolResult(" + toJs(toolUseId) + "," + toJs(resultText) + "," + isError + ")");
+    private void appendToolResult(String toolUseId, String resultText, boolean isError, String meta) {
+        execMessages("addToolResult(" + toJs(toolUseId) + "," + toJs(resultText) + ","
+                + isError + "," + toJs(meta) + ")");
     }
 
     private void appendTaskStatus(String text) {
         execMessages("addTaskStatus(" + toJs(text) + ")");
     }
 
-    private void renderToolResult(JsonNode message) {
+    private void renderToolResult(JsonNode message, String meta) {
         JsonNode content = message.path("message").path("content");
         if (content.isArray()) {
             for (JsonNode block : content) {
@@ -1061,7 +1076,7 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
                     } else {
                         text = contentNode.asText("");
                     }
-                    appendToolResult(toolUseId, text, isError);
+                    appendToolResult(toolUseId, text, isError, meta);
                 }
             }
         }
@@ -1185,7 +1200,7 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
                                         appendToolUse(
                                                 block.path("name").asText(""),
                                                 block.path("input").toString(),
-                                                toolUseId);
+                                                toolUseId, null);
                                     }
                                 }
                             }
@@ -1199,7 +1214,7 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
                         // Tool result — only top-level
                         String parentToolUseId = node.path("parent_tool_use_id").asText(null);
                         if (parentToolUseId == null || node.path("parent_tool_use_id").isNull()) {
-                            renderToolResult(node);
+                            renderToolResult(node, null);
                         }
                     }
                     case "system" -> {

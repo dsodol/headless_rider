@@ -437,8 +437,7 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
         // Start the command once the control is laid out. Log the exact command
         // line here — this is the string handed to the ConPTY/CreateProcessW spawn.
         log.info("CC UI #{} executing: {}", displayNumber, command);
-        // Auto-start disabled: the Claude Code process is no longer spawned on frame creation.
-        // terminal.start();
+        terminal.start();
 
         // Record that this session's Claude id has been launched. Keeps the file at
         // >1 line so HeadlessRiderFrame (which resumes only when the file has more than
@@ -508,17 +507,19 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
         this.bridgeSessionId = bridgeId;
         renderBridgeIdLine();
 
+        // Auto-open of the claude.ai web session ("Claude") frame disabled: the bridge id is still
+        // recorded and shown in Properties, but the Claude frame no longer pops open automatically.
         // bridgeSessionId is "cse_<id>"; the claude.ai web session URL uses "session_<id>".
-        String suffix = bridgeId.startsWith("cse_") ? bridgeId.substring("cse_".length()) : bridgeId;
-        String url = "https://claude.ai/code/session_" + suffix;
-
-        ClaudeSubapp claude = getApp().getSubapp(ClaudeSubapp.class);
-        if (claude == null) {
-            log.warn("ClaudeSubapp not registered; cannot open {}", url);
-            return;
-        }
-        log.info("CC UI #{}: opening claude web session {}", displayNumber, url);
-        claude.openAtUrl(url);
+        // String suffix = bridgeId.startsWith("cse_") ? bridgeId.substring("cse_".length()) : bridgeId;
+        // String url = "https://claude.ai/code/session_" + suffix;
+        //
+        // ClaudeSubapp claude = getApp().getSubapp(ClaudeSubapp.class);
+        // if (claude == null) {
+        //     log.warn("ClaudeSubapp not registered; cannot open {}", url);
+        //     return;
+        // }
+        // log.info("CC UI #{}: opening claude web session {}", displayNumber, url);
+        // claude.openAtUrl(url);
     }
 
     /** (Re)render the Properties launch summary with the current bridge id (or a waiting note). */
@@ -937,10 +938,10 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
                 case TOOL_USE -> execTranscript("addToolUse("
                         + HeadlessRiderFrame.toJs(en.toolName()) + ","
                         + HeadlessRiderFrame.toJs(en.text()) + ","
-                        + HeadlessRiderFrame.toJs(en.toolId()) + ")");
+                        + HeadlessRiderFrame.toJs(en.toolId()) + "," + ts + ")");
                 case TOOL_RESULT -> execTranscript("addToolResult("
                         + HeadlessRiderFrame.toJs(en.toolId()) + ","
-                        + HeadlessRiderFrame.toJs(en.text()) + "," + en.isError() + ")");
+                        + HeadlessRiderFrame.toJs(en.text()) + "," + en.isError() + "," + ts + ")");
                 case SUMMARY -> execTranscript("addMsg('Summary:', 'role-assistant', "
                         + HeadlessRiderFrame.toJs(en.text()) + ", true, " + ts + ")");
                 case SYSTEM -> execTranscript("addMsg('System:', 'role-tool', "
