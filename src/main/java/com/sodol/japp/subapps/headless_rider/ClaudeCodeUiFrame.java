@@ -104,6 +104,8 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
     // It tails the append-only JSONL: a 1s timer reads only the bytes past transcriptOffset
     // and appends just the new entries, never re-navigating during normal operation.
     private DS_WebView2 transcriptWebView;
+    private CTabItem transcriptTab;       // the Transcript tab, for the reveal-scroll listener
+    private boolean transcriptRevealed;   // one-shot: snap to bottom the first time the tab is shown
     private Path ccCwd; // the cwd CC was launched in (used to locate its transcript folder)
     @DS_ORM protected boolean transcriptShowAll = false; // surface system/redacted/unknown lines
     private Path transcriptFile;     // cached once located (avoids re-scanning every tick)
@@ -250,7 +252,7 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
 
         // Transcript tab — mined from Claude Code's own JSONL records, rendered with the same
         // WebView2 surface HeadlessRiderFrame uses for its Messages tab (shared HTML + JS API).
-        CTabItem transcriptTab = new CTabItem(tabFolder, SWT.NONE);
+        transcriptTab = new CTabItem(tabFolder, SWT.NONE);
         transcriptTab.setText("Transcript");
         Composite transcriptPanel = new Composite(tabFolder, SWT.NONE);
         transcriptTab.setControl(transcriptPanel);
@@ -284,6 +286,18 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
                 reloadTranscript();   // initial full populate
                 startTranscriptPoll(); // then tail for runtime updates
             });
+        });
+
+        // The transcript is populated while this tab is hidden (zero-sized webview), so the
+        // per-message sticky scroll resolves to the top. Snap to the bottom once, the first time
+        // the tab is actually revealed and sized. asyncExec lets the tab's resize settle first;
+        // requestAnimationFrame waits for the webview's post-resize relayout.
+        tabFolder.addListener(SWT.Selection, e -> {
+            if (!transcriptRevealed && tabFolder.getSelection() == transcriptTab) {
+                transcriptRevealed = true;
+                getDisplay().asyncExec(() -> execTranscript(
+                        "requestAnimationFrame(function(){window.scrollTo(0,document.body.scrollHeight);})"));
+            }
         });
 
         CTabItem propsTab = new CTabItem(tabFolder, SWT.NONE);
