@@ -31,7 +31,7 @@ public class NewChatDialog {
     private boolean appendSystemPrompt;
     private boolean debug;
     private List<String> allowedTools = CcBuiltinTools.DEFAULT;
-    private boolean channelEnabled = false;
+    private boolean channelEnabled = true;
     private SessionKind sessionKind = SessionKind.HR;
     private boolean ok;
 
@@ -214,6 +214,7 @@ public class NewChatDialog {
         Button channelCheck = new Button(toolsPanel, SWT.CHECK);
         channelCheck.setText("Enable channel (let the app push messages into this CC session)");
         channelCheck.setLayoutData(new GridData(SWT.FILL, SWT.BOTTOM, true, false));
+        channelCheck.setSelection(channelEnabled); // on by default
 
         // ---- Button bar (below the tabs) ----
         Composite buttonBar = new Composite(shell, SWT.NONE);

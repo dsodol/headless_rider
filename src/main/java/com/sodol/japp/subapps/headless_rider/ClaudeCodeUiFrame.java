@@ -89,7 +89,7 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
     // App->CC channel: when on, a per-session hr-channel stdio MCP server is added to the
     // CLI mcp-config and CC is launched with --dangerously-load-development-channels so it
     // registers the channel. Stored in the header (not @DS_ORM); effective after next resume.
-    private boolean channelEnabled = false;
+    private boolean channelEnabled = true;
 
     private Path sessionFile;
     private SessionMcpConfig mcpConfig;
@@ -117,6 +117,16 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
     // HR-style input area below the tabs; submits into the interactive terminal.
     private ChatInputAreaWithAttachments inputArea;
     private CTabFolder tabFolder;
+
+    // "Thinking..." activity indicator above the input area, driven by terminal output.
+    private Composite thinkingBar;
+    private Label thinkingLabel;
+    private boolean thinking;
+    private long thinkingStartMs;
+    private volatile long lastOutputMs;
+    private volatile boolean outputArmed;
+    private static final long THINKING_IDLE_MS = 1500;
+    private static final long THINKING_TICK_MS = 500;
 
     // Properties launch summary + the claude.ai bridge session discovered from the transcript.
     private org.eclipse.swt.widgets.Text infoText;
@@ -247,6 +257,7 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
         String command = buildCommand(resume);
         log.info("CC UI #{} launch: {}", displayNumber, command);
         terminal = new TerminalControl(tabFolder, getApp(), command, wd);
+        terminal.setOnOutput(this::onTerminalOutput);
         termTab.setControl(terminal);
         if (channelEnabled) armDevChannelAutoConfirm();
 
@@ -438,7 +449,26 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
 
         // HR-style input area below the tabs. Submitting injects into the interactive
         // claude TUI with line breaks translated to Ctrl+J (see sendInputToTerminal).
-        inputArea = new ChatInputAreaWithAttachments(sashForm, SWT.NONE, getApp());
+        // Bottom panel: a hidden "Thinking..." bar above the input area, so the
+        // SashForm still has exactly two children (tabFolder, bottomPanel).
+        Composite bottomPanel = new Composite(sashForm, SWT.NONE);
+        GridLayout bottomLayout = new GridLayout(1, false);
+        bottomLayout.marginWidth = 0;
+        bottomLayout.marginHeight = 0;
+        bottomLayout.verticalSpacing = 0;
+        bottomPanel.setLayout(bottomLayout);
+
+        // Activity indicator — same lightweight toolbar idiom as the top toolbar.
+        thinkingBar = new Composite(bottomPanel, SWT.BORDER);
+        thinkingBar.setLayout(new GridLayout(1, false));
+        thinkingBar.setLayoutData(new GridData(SWT.FILL, SWT.TOP, true, false));
+        // Always present (never excluded/hidden) so it never shifts the input area;
+        // only the label text changes between idle and "Thinking...".
+        thinkingLabel = new Label(thinkingBar, SWT.NONE);
+        thinkingLabel.setText(" "); // reserve a constant one-line height when idle
+
+        inputArea = new ChatInputAreaWithAttachments(bottomPanel, SWT.NONE, getApp());
+        inputArea.setLayoutData(new GridData(SWT.FILL, SWT.FILL, true, true));
         inputArea.setSendListener(this::sendInputToTerminal);
         inputArea.setBlurbButtonListener(e -> showBlurbs());
         // Become the snippets target while the input has focus (same as HeadlessRiderFrame).
@@ -1028,14 +1058,70 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
         if (prompt.isEmpty()) return;
 
         inputArea.clearAndFocus();
-        if (tabFolder != null && !tabFolder.isDisposed()) tabFolder.setSelection(0); // reveal Terminal
+        // Reveal the Terminal on send — but not when the user is reading the Transcript.
+        if (tabFolder != null && !tabFolder.isDisposed()
+                && tabFolder.getSelection() != transcriptTab) {
+            tabFolder.setSelection(0);
+        }
+        startThinking(); // show the activity indicator immediately on send
 
         // CR/LF -> Ctrl+J (newline-insert); a single trailing CR submits.
         String body = prompt.toString().replace("\r\n", "\n").replace('\r', '\n');
         while (body.endsWith("\n")) body = body.substring(0, body.length() - 1);
         var engine = terminal.getEngine();
         engine.write(body);
-        engine.write("\r");
+        // Submit as a separate, slightly-delayed keystroke. Body + CR written back-to-back
+        // land in one PTY read, and the claude TUI absorbs the trailing CR as a soft newline
+        // instead of submitting. A short gap makes the CR arrive as its own keystroke.
+        getDisplay().timerExec(40, () -> {
+            if (terminal != null && !terminal.isDisposed() && terminal.isRunning()) {
+                terminal.getEngine().write("\r");
+            }
+        });
+    }
+
+    // =========================================================================
+    // "Thinking..." activity indicator (driven by terminal output)
+    // =========================================================================
+
+    /** Engine reader thread: record output time and arm a one-shot UI start. */
+    private void onTerminalOutput() {
+        lastOutputMs = System.currentTimeMillis();
+        if (outputArmed) return;
+        outputArmed = true;
+        if (getDisplay() != null && !getDisplay().isDisposed()) {
+            getDisplay().asyncExec(this::startThinking);
+        }
+    }
+
+    private void startThinking() {
+        if (isDisposed() || thinkingBar == null || thinkingBar.isDisposed()) return;
+        long now = System.currentTimeMillis();
+        lastOutputMs = now;
+        if (thinking) return;
+        thinking = true;
+        thinkingStartMs = now;
+        thinkingLabel.setText("Thinking...");
+        getDisplay().timerExec((int) THINKING_TICK_MS, this::thinkingTick);
+    }
+
+    private void thinkingTick() {
+        if (isDisposed() || !thinking) return;
+        long now = System.currentTimeMillis();
+        if (now - lastOutputMs > THINKING_IDLE_MS) {
+            stopThinking();
+            return;
+        }
+        long secs = (now - thinkingStartMs) / 1000;
+        thinkingLabel.setText("Thinking... " + secs + "s");
+        getDisplay().timerExec((int) THINKING_TICK_MS, this::thinkingTick);
+    }
+
+    private void stopThinking() {
+        thinking = false;
+        outputArmed = false;
+        if (isDisposed() || thinkingLabel == null || thinkingLabel.isDisposed()) return;
+        thinkingLabel.setText(" "); // blank but keeps the bar's fixed slot in place
     }
 
     @Override
@@ -1101,7 +1187,11 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
             bridgeWaiter.interrupt();
         }
         if (terminal != null) {
+            terminal.setOnOutput(null);
             terminal.stop();
+        }
+        if (getDisplay() != null && !getDisplay().isDisposed()) {
+            getDisplay().timerExec(-1, this::thinkingTick); // cancel any pending tick
         }
         super.handleCloseRequest();
     }
