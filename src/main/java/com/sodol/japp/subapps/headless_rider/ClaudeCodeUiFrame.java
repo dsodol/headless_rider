@@ -81,7 +81,8 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
     private String model = DEFAULT_MODEL;
     private String permissionMode = DEFAULT_PERMISSION_MODE;
     private boolean debug = false; // pass the CLI's --debug flag (CC writes its own debug log)
-    private boolean appendSystemPrompt; // false = replace (--system-prompt-file)
+    // How the custom system prompt is applied: NONE (CC default) / APPEND / REPLACE.
+    private SystemPromptMode promptMode = SystemPromptMode.REPLACE;
     // Allowed Claude Code built-in tools — drives --tools / --allowed-tools at launch.
     // Stored in the session-file header (not @DS_ORM); editable from Properties, effective
     // after the next resume. Defaults to the historical read-mostly set.
@@ -157,7 +158,7 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
     public void setModel(String model) { this.model = model; }
     public void setPermissionMode(String permissionMode) { this.permissionMode = permissionMode; }
     public void setDebug(boolean debug) { this.debug = debug; }
-    public void setAppendSystemPrompt(boolean appendSystemPrompt) { this.appendSystemPrompt = appendSystemPrompt; }
+    public void setSystemPromptMode(SystemPromptMode promptMode) { this.promptMode = promptMode; }
     public void setDefaultMcpDirsToSeed(List<String> dirs) { this.defaultMcpDirsToSeed = dirs; }
     public void setAllowedBuiltinTools(List<String> tools) { this.allowedTools = CcBuiltinTools.sanitize(tools); }
     public void setChannelEnabled(boolean channelEnabled) { this.channelEnabled = channelEnabled; }
@@ -669,7 +670,8 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
             cmd.append(" --dangerously-load-development-channels server:hr-channel");
         }
 
-        if (systemPrompt != null && !systemPrompt.trim().isEmpty()) {
+        if (promptMode != SystemPromptMode.NONE
+                && systemPrompt != null && !systemPrompt.trim().isEmpty()) {
             Path promptFile = sessionFile.resolveSibling(sessionFile.getFileName() + "_sysprompt.txt");
             if (!Files.exists(promptFile)) {
                 try {
@@ -678,7 +680,8 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
                     log.error("Failed to write system prompt file: {}", promptFile, e);
                 }
             }
-            cmd.append(appendSystemPrompt ? " --append-system-prompt-file " : " --system-prompt-file ");
+            cmd.append(promptMode == SystemPromptMode.APPEND
+                    ? " --append-system-prompt-file " : " --system-prompt-file ");
             cmd.append(q(promptFile.toString()));
         }
 
@@ -730,7 +733,7 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
         sb.append("Model       : ").append(model).append('\n');
         sb.append("Permission  : ").append(permissionMode).append('\n');
         sb.append("Debug       : ").append(debug ? "on" : "off").append('\n');
-        sb.append("Sys prompt  : ").append(appendSystemPrompt ? "append" : "replace").append('\n');
+        sb.append("Sys prompt  : ").append(promptMode.name().toLowerCase()).append('\n');
         sb.append('\n');
         sb.append("Command line:\n").append(command).append('\n');
         sb.append('\n');
@@ -778,7 +781,7 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
             if (model != null) header.put("model", model);
             if (permissionMode != null) header.put("permissionMode", permissionMode);
             header.put("debug", debug);
-            header.put("appendSystemPrompt", appendSystemPrompt);
+            header.put("systemPromptMode", promptMode.name());
             header.set("allowedTools", mapper.valueToTree(CcBuiltinTools.sanitize(allowedTools)));
             header.put("channelEnabled", channelEnabled);
             Files.writeString(file, mapper.writeValueAsString(header) + "\n", StandardCharsets.UTF_8);
@@ -804,7 +807,16 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
             String pm = h.path("permissionMode").asText(null);
             if (pm != null) permissionMode = pm;
             debug = h.path("debug").asBoolean(debug);
-            appendSystemPrompt = h.path("appendSystemPrompt").asBoolean(appendSystemPrompt);
+            if (h.has("systemPromptMode")) {
+                try {
+                    promptMode = SystemPromptMode.valueOf(h.path("systemPromptMode").asText());
+                } catch (IllegalArgumentException ignored) { /* unknown value -> keep default */ }
+            } else if (systemPrompt != null && !systemPrompt.trim().isEmpty()) {
+                // Old header: only the appendSystemPrompt boolean was stored.
+                promptMode = SystemPromptMode.fromLegacyAppend(h.path("appendSystemPrompt").asBoolean(false));
+            } else {
+                promptMode = SystemPromptMode.NONE;
+            }
             channelEnabled = h.path("channelEnabled").asBoolean(channelEnabled);
             JsonNode toolsNode = h.path("allowedTools");
             if (toolsNode.isArray()) {

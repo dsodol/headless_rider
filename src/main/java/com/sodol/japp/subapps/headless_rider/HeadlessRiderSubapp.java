@@ -437,7 +437,7 @@ public class HeadlessRiderSubapp extends Subapp implements DS_SingleRowCfg, Sess
             f.setSystemPrompt(dialog.getSystemPrompt());
             f.setInitialPrompt(dialog.getInitialPrompt());
             f.setModel(dialog.getModel());
-            f.setAppendSystemPrompt(dialog.getAppendSystemPrompt());
+            f.setSystemPromptMode(dialog.getSystemPromptMode());
             f.setDebug(dialog.isDebug());
             f.setDefaultMcpDirsToSeed(seedDirs);
             f.setAllowedBuiltinTools(dialog.getAllowedTools());
@@ -451,10 +451,13 @@ public class HeadlessRiderSubapp extends Subapp implements DS_SingleRowCfg, Sess
             f.setDisplayNumber(displayNum);
             f.setChatName(dialog.getName());
             f.setWorkingDirectory(wd);
-            f.setSystemPrompt(dialog.getSystemPrompt());
+            // HR runner has no separate "none" flag: map NONE to an empty prompt
+            // (its launch already omits the prompt flags when the text is empty).
+            SystemPromptMode hrMode = dialog.getSystemPromptMode();
+            f.setSystemPrompt(hrMode == SystemPromptMode.NONE ? null : dialog.getSystemPrompt());
             f.setInitialPrompt(dialog.getInitialPrompt());
             f.setModel(dialog.getModel());
-            f.setAppendSystemPrompt(dialog.getAppendSystemPrompt());
+            f.setAppendSystemPrompt(hrMode == SystemPromptMode.APPEND);
             f.setDebug(dialog.isDebug());
             f.setDefaultMcpDirsToSeed(seedDirs);
             f.createContent();

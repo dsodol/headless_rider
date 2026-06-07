@@ -28,7 +28,7 @@ public class NewChatDialog {
     private String systemPrompt;
     private String initialPrompt;
     private String model;
-    private boolean appendSystemPrompt;
+    private SystemPromptMode promptMode = SystemPromptMode.REPLACE;
     private boolean debug;
     private List<String> allowedTools = CcBuiltinTools.DEFAULT;
     private boolean channelEnabled = true;
@@ -179,13 +179,28 @@ public class NewChatDialog {
         for (String m : models) modelCombo.add(m);
         modelCombo.select(0); // opus default
 
-        // System prompt mode
-        new Label(general, SWT.NONE); // spacer
-        Button appendCheck = new Button(general, SWT.CHECK);
-        appendCheck.setText("Append to Claude Code default system prompt (default: replace)");
-        GridData appendData = new GridData(SWT.FILL, SWT.CENTER, true, false);
-        appendData.horizontalSpan = 2;
-        appendCheck.setLayoutData(appendData);
+        // System prompt mode — how the custom prompt is applied to the claude CLI.
+        Label modeLabel = new Label(general, SWT.NONE);
+        modeLabel.setText("Apply as:");
+
+        Combo modeCombo = new Combo(general, SWT.DROP_DOWN | SWT.READ_ONLY);
+        GridData modeComboData = new GridData(SWT.FILL, SWT.CENTER, true, false);
+        modeComboData.horizontalSpan = 2;
+        modeCombo.setLayoutData(modeComboData);
+        // Index order parallels modeValues below.
+        final SystemPromptMode[] modeValues = {
+                SystemPromptMode.REPLACE, SystemPromptMode.APPEND, SystemPromptMode.NONE};
+        modeCombo.add("Replace Claude Code default system prompt");
+        modeCombo.add("Append to Claude Code default system prompt");
+        modeCombo.add("None (use Claude Code default system prompt)");
+        modeCombo.select(0); // REPLACE — preserves prior default
+
+        // When NONE is selected the custom prompt is ignored; grey out its controls.
+        modeCombo.addListener(SWT.Selection, e -> {
+            boolean usePrompt = modeValues[modeCombo.getSelectionIndex()] != SystemPromptMode.NONE;
+            promptCombo.setEnabled(usePrompt);
+            promptText.setEnabled(usePrompt);
+        });
 
         // Debug flag
         new Label(general, SWT.NONE); // spacer
@@ -244,7 +259,7 @@ public class NewChatDialog {
             systemPrompt = promptText.getText().trim();
             initialPrompt = initialPromptText.getText().trim();
             model = modelCombo.getText();
-            appendSystemPrompt = appendCheck.getSelection();
+            promptMode = modeValues[modeCombo.getSelectionIndex()];
             debug = debugCheck.getSelection();
             allowedTools = toolsSelector.getSelected();
             channelEnabled = channelCheck.getSelection();
@@ -325,9 +340,9 @@ public class NewChatDialog {
         return model;
     }
 
-    /** True if the system prompt should append to Claude Code's default (else replace). */
-    public boolean getAppendSystemPrompt() {
-        return appendSystemPrompt;
+    /** How the custom system prompt is applied: none / append / replace. */
+    public SystemPromptMode getSystemPromptMode() {
+        return promptMode;
     }
 
     /** True if the session should pass the CLI's --debug flag. */
