@@ -733,13 +733,27 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
         sb.append("Model       : ").append(model).append('\n');
         sb.append("Permission  : ").append(permissionMode).append('\n');
         sb.append("Debug       : ").append(debug ? "on" : "off").append('\n');
-        sb.append("Sys prompt  : ").append(promptMode.name().toLowerCase()).append('\n');
+        sb.append("Sys prompt  : ").append(describeMode(promptMode)).append('\n');
         sb.append('\n');
         sb.append("Command line:\n").append(command).append('\n');
         sb.append('\n');
-        sb.append("System prompt:\n");
-        sb.append(systemPrompt != null && !systemPrompt.trim().isEmpty() ? systemPrompt.trim() : "(none)");
+        boolean hasText = systemPrompt != null && !systemPrompt.trim().isEmpty();
+        if (promptMode == SystemPromptMode.NONE) {
+            sb.append("System prompt: (not applied — Claude Code uses its own default)");
+            if (hasText) sb.append("\n\nConfigured text (unused):\n").append(systemPrompt.trim());
+        } else {
+            sb.append("System prompt:\n").append(hasText ? systemPrompt.trim() : "(none)");
+        }
         return sb.toString();
+    }
+
+    /** Human-readable description of how the custom system prompt is applied (Properties tab). */
+    private static String describeMode(SystemPromptMode mode) {
+        return switch (mode) {
+            case NONE -> "none (Claude Code default)";
+            case APPEND -> "append to Claude Code default";
+            case REPLACE -> "replace Claude Code default";
+        };
     }
 
     // =========================================================================
