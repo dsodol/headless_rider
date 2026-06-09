@@ -484,6 +484,9 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
         // Always present (never excluded/hidden) so it never shifts the input area;
         // only the label text changes between idle and "Thinking...".
         thinkingLabel = new Label(thinkingBar, SWT.NONE);
+        // FILL width: the label is sized by the bar, not by its text — setText
+        // alone never relayouts, so a text-sized label would stay one char wide.
+        thinkingLabel.setLayoutData(new GridData(SWT.FILL, SWT.CENTER, true, false));
         thinkingLabel.setText(" "); // reserve a constant one-line height when idle
 
         inputArea = new ChatInputAreaWithAttachments(bottomPanel, SWT.NONE, getApp());
