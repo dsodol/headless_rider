@@ -175,9 +175,8 @@ public class NewChatDialog {
         GridData modelData = new GridData(SWT.FILL, SWT.CENTER, true, false);
         modelData.horizontalSpan = 2;
         modelCombo.setLayoutData(modelData);
-        String[] models = {"opus[1m]", "sonnet[1m]", "opus", "sonnet", "haiku"};
-        for (String m : models) modelCombo.add(m);
-        modelCombo.select(0); // opus default
+        for (String m : HeadlessRiderFrame.MODELS) modelCombo.add(m);
+        modelCombo.select(0); // "default" — no --model flag, Claude Code chooses
 
         // System prompt mode — how the custom prompt is applied to the claude CLI.
         Label modeLabel = new Label(general, SWT.NONE);

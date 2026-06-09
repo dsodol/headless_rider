@@ -24,6 +24,7 @@ import org.eclipse.swt.custom.CTabItem;
 import org.eclipse.swt.layout.GridData;
 import org.eclipse.swt.layout.GridLayout;
 import org.eclipse.swt.widgets.Button;
+import org.eclipse.swt.widgets.Combo;
 import org.eclipse.swt.widgets.Composite;
 import org.eclipse.swt.widgets.DirectoryDialog;
 import org.eclipse.swt.widgets.Label;
@@ -62,7 +63,8 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
 
     private static final String CHATS_DIR = "data_runtime/headless_rider_chats";
     private static final String BLURBS_FILE = "hr_blurbs.json"; // shared with HeadlessRiderFrame
-    private static final String DEFAULT_MODEL = "opus[1m]";
+    // "default" means: pass no --model flag, let Claude Code use its configured default.
+    private static final String DEFAULT_MODEL = "default";
     private static final String DEFAULT_PERMISSION_MODE = "acceptEdits";
 
     // How long to wait for Claude Code to write its transcript + bridge-session line.
@@ -335,6 +337,22 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
         infoText.setLayoutData(infoData);
         propertiesInfo = buildPropertiesInfo(command, wdStr, resume);
         renderBridgeIdLine();
+
+        // Model: editable for existing sessions; rewrites the header, picked up on next resume.
+        Label propsModelLabel = new Label(props, SWT.NONE);
+        propsModelLabel.setText("Model (effective after next resume):");
+        propsModelLabel.setLayoutData(new GridData(SWT.LEFT, SWT.CENTER, false, false));
+
+        Combo propsModelCombo = new Combo(props, SWT.DROP_DOWN | SWT.READ_ONLY);
+        propsModelCombo.setLayoutData(new GridData(SWT.LEFT, SWT.CENTER, false, false));
+        for (String m : HeadlessRiderFrame.MODELS) propsModelCombo.add(m);
+        int propsModelIdx = java.util.Arrays.asList(HeadlessRiderFrame.MODELS).indexOf(model);
+        if (propsModelIdx >= 0) propsModelCombo.select(propsModelIdx);
+        else { propsModelCombo.add(model); propsModelCombo.select(propsModelCombo.getItemCount() - 1); }
+        propsModelCombo.addListener(SWT.Selection, e -> {
+            model = propsModelCombo.getText();
+            updateHeaderModel(model);
+        });
 
         // Allowed built-in tools: report + edit (effective after next resume).
         Label toolsLabel = new Label(props, SWT.NONE);
@@ -627,6 +645,29 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
         }
     }
 
+    /**
+     * Rewrite the session-file header's {@code model} field in place, preserving line 0's
+     * other fields and any subsequent lines. Takes effect on the next resume, when
+     * {@link #restoreFromHeader()} reads it back into the launch command.
+     */
+    private void updateHeaderModel(String model) {
+        if (sessionFile == null) return;
+        try {
+            List<String> lines = Files.readAllLines(sessionFile, StandardCharsets.UTF_8);
+            if (lines.isEmpty()) return;
+            ObjectNode header = (ObjectNode) mapper.readTree(lines.get(0));
+            header.put("model", model);
+            StringBuilder sb = new StringBuilder(mapper.writeValueAsString(header)).append('\n');
+            for (int i = 1; i < lines.size(); i++) {
+                sb.append(lines.get(i)).append('\n');
+            }
+            Files.writeString(sessionFile, sb.toString(), StandardCharsets.UTF_8);
+            log.info("CC UI #{}: updated model in header -> {}", displayNumber, model);
+        } catch (Exception e) {
+            log.error("Failed to update model in header: {}", sessionFile, e);
+        }
+    }
+
     // =========================================================================
     // Command construction
     // =========================================================================
@@ -643,7 +684,7 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
         // per session (see allowedTools); CcBuiltinTools sanitizes/falls back to a safe default.
         cmd.append(" --tools ").append(q(CcBuiltinTools.toolsFlag(allowedTools)));
 
-        if (model != null && !model.isEmpty()) {
+        if (model != null && !model.isEmpty() && !"default".equals(model)) {
             cmd.append(" --model ").append(model);
         }
         if (permissionMode != null && !permissionMode.isEmpty() && !"default".equals(permissionMode)) {
@@ -715,7 +756,10 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
         final String warning = "Loading development channels";
         devChannelWatchArmed = true;
         terminal.setOnUserInput(() -> devChannelWatchArmed = false);
+        // setOnOutput is single-slot: chain to the thinking-indicator driver
+        // instead of replacing it (it stays the sole behavior once disarmed).
         terminal.setOnOutput(() -> {
+            onTerminalOutput();
             if (!devChannelWatchArmed) return;
             if (terminal.getEngine().snapshotText().contains(warning)) {
                 devChannelWatchArmed = false;
@@ -730,7 +774,8 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
         StringBuilder sb = new StringBuilder();
         sb.append("Working dir : ").append(wdStr).append('\n');
         sb.append("Session id  : ").append(frameUuid).append(resume ? "  (resume)" : "  (new)").append('\n');
-        sb.append("Model       : ").append(model).append('\n');
+        sb.append("Model       : ").append("default".equals(model)
+                ? "default (Claude Code chooses)" : model).append('\n');
         sb.append("Permission  : ").append(permissionMode).append('\n');
         sb.append("Debug       : ").append(debug ? "on" : "off").append('\n');
         sb.append("Sys prompt  : ").append(describeMode(promptMode)).append('\n');

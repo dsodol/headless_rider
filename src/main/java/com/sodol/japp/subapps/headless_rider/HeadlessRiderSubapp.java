@@ -526,7 +526,7 @@ public class HeadlessRiderSubapp extends Subapp implements DS_SingleRowCfg, Sess
         frame.setChatName(chatName);
         frame.setWorkingDirectory(dirStr);
         frame.setSystemPrompt(systemPromptText);
-        frame.setModel("opus[1m]");
+        frame.setModel("default");
         if (sessionIndex != null) {
             frame.setDefaultMcpDirsToSeed(sessionIndex.getDefaultMcpDirs(dirStr));
         }

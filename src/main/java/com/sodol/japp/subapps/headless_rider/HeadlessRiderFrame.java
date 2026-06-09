@@ -3,6 +3,7 @@ package com.sodol.japp.subapps.headless_rider;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.sodol.japp.core.App;
 import com.sodol.japp.core.ContentFrame;
 import com.sodol.japp.core.FontDataCfg;
@@ -54,8 +55,10 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
     private static final Logger log = LoggerFactory.getLogger(MethodHandles.lookup().lookupClass());
     private static final ObjectMapper mapper = new ObjectMapper();
 
-    private static final String[] MODELS = {"opus[1m]", "sonnet[1m]", "opus", "sonnet", "haiku"};
-    private static final String DEFAULT_MODEL = "opus[1m]";
+    // "default" means: pass no --model flag, let Claude Code use its configured default.
+    // Package-visible: NewChatDialog and ClaudeCodeUiFrame reuse the same list.
+    static final String[] MODELS = {"default", "opus[1m]", "sonnet[1m]", "opus", "sonnet", "haiku"};
+    private static final String DEFAULT_MODEL = "default";
 
     private static final String BLURBS_FILE = "hr_blurbs.json";
 
@@ -562,6 +565,7 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
         else { modelCombo.add(model); modelCombo.select(modelCombo.getItemCount() - 1); }
         modelCombo.addListener(SWT.Selection, e -> {
             model = modelCombo.getText();
+            updateHeaderModel(model);
         });
 
         Combo permissionModeCombo = new Combo(toolbar, SWT.DROP_DOWN | SWT.READ_ONLY);
@@ -1146,6 +1150,29 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
         } catch (Exception e) {
             log.error("Failed to create session file", e);
             return null;
+        }
+    }
+
+    /**
+     * Rewrite the session-file header's {@code model} field in place, preserving line 0's
+     * other fields and all NDJSON message lines. Keeps the toolbar combo choice across
+     * frame reopen (the header is otherwise written only at creation).
+     */
+    private void updateHeaderModel(String model) {
+        if (sessionFile == null) return;
+        try {
+            List<String> lines = Files.readAllLines(sessionFile, StandardCharsets.UTF_8);
+            if (lines.isEmpty()) return;
+            ObjectNode header = (ObjectNode) mapper.readTree(lines.get(0));
+            header.put("model", model);
+            StringBuilder sb = new StringBuilder(mapper.writeValueAsString(header)).append('\n');
+            for (int i = 1; i < lines.size(); i++) {
+                sb.append(lines.get(i)).append('\n');
+            }
+            Files.writeString(sessionFile, sb.toString(), StandardCharsets.UTF_8);
+            log.info("HR #{}: updated model in header -> {}", displayNumber, model);
+        } catch (Exception e) {
+            log.error("Failed to update model in header: {}", sessionFile, e);
         }
     }
 

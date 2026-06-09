@@ -136,7 +136,7 @@ public class ClaudeCodeSession {
      * Send a message. Spawns a claude process, reads streaming response.
      *
      * @param prompt   the user message
-     * @param model    model alias: "opus", "sonnet", "haiku"
+     * @param model    model alias: "opus", "sonnet", "haiku"; "default" (or null/empty) omits --model
      * @param permissionMode one of "default", "acceptEdits", "plan", "bypassPermissions"; null/"default" omits the flag
      * @param debug    true to pass the CLI's --debug flag (CC writes its own debug log)
      * @param toolsEnabled true for full tools, false for chat-only
@@ -224,7 +224,7 @@ public class ClaudeCodeSession {
             cmd.add("--debug");
         }
 
-        if (model != null && !model.isEmpty()) {
+        if (model != null && !model.isEmpty() && !"default".equals(model)) {
             cmd.add("--model");
             cmd.add(model);
         }
