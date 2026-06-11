@@ -21,7 +21,8 @@ public class NewChatDialog {
     private final Path defaultDirectory;
     private final Map<String, String> promptLibrary;
     private final String defaultPromptName;
-    private final String defaultInitialPrompt;
+    private final Map<String, String> initialPromptLibrary;
+    private final String defaultInitialPromptName;
 
     private String name;
     private Path workingDirectory;
@@ -37,12 +38,13 @@ public class NewChatDialog {
 
     public NewChatDialog(Shell parentShell, Path defaultDirectory,
                          Map<String, String> promptLibrary, String defaultPromptName,
-                         String defaultInitialPrompt) {
+                         Map<String, String> initialPromptLibrary, String defaultInitialPromptName) {
         this.parentShell = parentShell;
         this.defaultDirectory = defaultDirectory;
         this.promptLibrary = promptLibrary;
         this.defaultPromptName = defaultPromptName;
-        this.defaultInitialPrompt = defaultInitialPrompt;
+        this.initialPromptLibrary = initialPromptLibrary;
+        this.defaultInitialPromptName = defaultInitialPromptName;
     }
 
     /**
@@ -108,7 +110,7 @@ public class NewChatDialog {
 
         // System prompt — library combo
         Label promptLabel = new Label(general, SWT.NONE);
-        promptLabel.setText("Prompt:");
+        promptLabel.setText("System prompt:");
 
         Combo promptCombo = new Combo(general, SWT.DROP_DOWN | SWT.READ_ONLY);
         GridData comboData = new GridData(SWT.FILL, SWT.CENTER, true, false);
@@ -155,17 +157,55 @@ public class NewChatDialog {
             }
         }
 
-        // Initial prompt
+        // First message — per-project library combo
         Label initialPromptLabel = new Label(general, SWT.NONE);
-        initialPromptLabel.setText("Initial:");
+        initialPromptLabel.setText("First message:");
 
-        Text initialPromptText = new Text(general, SWT.BORDER);
-        GridData initialData = new GridData(SWT.FILL, SWT.CENTER, true, false);
+        Combo initialCombo = new Combo(general, SWT.DROP_DOWN | SWT.READ_ONLY);
+        GridData initialComboData = new GridData(SWT.FILL, SWT.CENTER, true, false);
+        initialComboData.horizontalSpan = 2;
+        initialCombo.setLayoutData(initialComboData);
+
+        List<String> initialNames = initialPromptLibrary != null
+                ? List.copyOf(initialPromptLibrary.keySet())
+                : List.of();
+        for (String n : initialNames) {
+            initialCombo.add(n);
+        }
+
+        // First message — text area
+        new Label(general, SWT.NONE); // spacer under the label column
+
+        Text initialPromptText = new Text(general, SWT.BORDER | SWT.MULTI | SWT.WRAP | SWT.V_SCROLL);
+        GridData initialData = new GridData(SWT.FILL, SWT.FILL, true, false);
         initialData.horizontalSpan = 2;
+        initialData.heightHint = 60;
         initialPromptText.setLayoutData(initialData);
-        initialPromptText.setText(defaultInitialPrompt != null
-                ? defaultInitialPrompt
-                : "Hi, this is session start");
+
+        // Combo selection fills the text area
+        initialCombo.addListener(SWT.Selection, e -> {
+            int idx = initialCombo.getSelectionIndex();
+            if (idx >= 0 && idx < initialNames.size()) {
+                String text = initialPromptLibrary.get(initialNames.get(idx));
+                if (text != null) {
+                    initialPromptText.setText(text);
+                }
+            }
+        });
+
+        // Pre-select the project's default first message
+        String initialTextDefault = "Hi, this is session start";
+        if (defaultInitialPromptName != null) {
+            int idx = initialNames.indexOf(defaultInitialPromptName);
+            if (idx >= 0) {
+                initialCombo.select(idx);
+                String text = initialPromptLibrary.get(defaultInitialPromptName);
+                if (text != null) {
+                    initialTextDefault = text;
+                }
+            }
+        }
+        initialPromptText.setText(initialTextDefault);
 
         // Model
         Label modelLabel = new Label(general, SWT.NONE);

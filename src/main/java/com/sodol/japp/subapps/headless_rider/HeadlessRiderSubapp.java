@@ -191,7 +191,8 @@ public class HeadlessRiderSubapp extends Subapp implements DS_SingleRowCfg, Sess
     private void showEditPromptsDialog() {
         if (promptLibrary == null) return;
 
-        SystemPromptDialog dialog = new SystemPromptDialog(app.getShell(), promptLibrary.getPrompts());
+        PromptLibraryDialog dialog = new PromptLibraryDialog(app.getShell(), promptLibrary.getPrompts(),
+                "System Prompts", "System Prompt");
         if (!dialog.open()) return;
 
         promptLibrary.getPrompts().clear();
@@ -410,12 +411,15 @@ public class HeadlessRiderSubapp extends Subapp implements DS_SingleRowCfg, Sess
     }
 
     public ContentFrame createNew(Path defaultDirectory) {
+        String dirKey = defaultDirectory.toString();
         String defaultPromptName = sessionIndex != null
-                ? sessionIndex.getDefaultPrompt(defaultDirectory.toString()) : null;
-        String defaultInitialPrompt = sessionIndex != null
-                ? sessionIndex.getDefaultInitialPrompt(defaultDirectory.toString()) : null;
+                ? sessionIndex.getDefaultPrompt(dirKey) : null;
+        Map<String, String> initialPrompts = sessionIndex != null
+                ? sessionIndex.getInitialPrompts(dirKey) : null;
+        String defaultInitialPromptName = sessionIndex != null
+                ? sessionIndex.getDefaultInitialPromptName(dirKey) : null;
         NewChatDialog dialog = new NewChatDialog(app.getShell(), defaultDirectory,
-                promptLibrary.getPrompts(), defaultPromptName, defaultInitialPrompt);
+                promptLibrary.getPrompts(), defaultPromptName, initialPrompts, defaultInitialPromptName);
         if (!dialog.open()) {
             return null;
         }

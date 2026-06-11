@@ -14,23 +14,26 @@ import org.eclipse.swt.widgets.Text;
 
 import java.util.Set;
 
-public class SystemPromptEditDialog extends Dialog {
+public class PromptEditDialog extends Dialog {
 
     public record Result(String name, String text) {}
 
     private final Set<String> existingNames;
+    private final String noun;
 
-    public SystemPromptEditDialog(Shell parent, Set<String> existingNames) {
+    /** @param noun singular dialog-title label, e.g. "System Prompt" or "Initial Prompt" */
+    public PromptEditDialog(Shell parent, Set<String> existingNames, String noun) {
         super(parent, SWT.DIALOG_TRIM | SWT.APPLICATION_MODAL);
         this.existingNames = existingNames;
+        this.noun = noun;
     }
 
     public Result openForAdd() {
-        return open("Add System Prompt", "", "", null);
+        return open("Add " + noun, "", "", null);
     }
 
     public Result openForEdit(String currentName, String currentText) {
-        return open("Edit System Prompt", currentName, currentText, currentName);
+        return open("Edit " + noun, currentName, currentText, currentName);
     }
 
     private Result open(String dialogTitle, String initialName, String initialText, String selfName) {

@@ -222,12 +222,21 @@ public class SessionListFrame extends SingletonFrame {
             if (dir != null) {
                 MenuItem initialItem = new MenuItem(menu, SWT.PUSH);
                 SessionIndex idx2 = subapp.getSessionIndex();
-                String currentInitial = idx2 != null ? idx2.getDefaultInitialPrompt(dir) : null;
-                initialItem.setText("Set Default Initial Prompt..." + previewSuffix(currentInitial));
+                String currentInitialName = idx2 != null ? idx2.getDefaultInitialPromptName(dir) : null;
+                initialItem.setText("Set Default Initial Prompt..."
+                        + (currentInitialName != null ? " [" + currentInitialName + "]" : ""));
                 String capturedDir2 = dir;
-                String capturedInitial = currentInitial;
                 initialItem.addListener(SWT.Selection,
-                        ev -> openDefaultInitialDialog(capturedDir2, capturedInitial));
+                        ev -> openDefaultInitialPromptPicker(capturedDir2));
+            }
+
+            // "Edit Initial Prompts..." — only on directory nodes
+            if (dir != null) {
+                MenuItem editInitialItem = new MenuItem(menu, SWT.PUSH);
+                editInitialItem.setText("Edit Initial Prompts...");
+                String capturedDir2b = dir;
+                editInitialItem.addListener(SWT.Selection,
+                        ev -> openEditInitialPromptsDialog(capturedDir2b));
             }
 
             // "Set Default MCP Dirs..." — only on directory nodes
@@ -635,64 +644,83 @@ public class SessionListFrame extends SingletonFrame {
         dlg.open();
     }
 
-    private void openDefaultInitialDialog(String workingDirectory, String currentText) {
+    /** Picker for the project's default initial prompt: "(none)" + the project library's names. */
+    private void openDefaultInitialPromptPicker(String workingDirectory) {
+        SessionIndex index = subapp.getSessionIndex();
+        if (index == null) return;
+        Map<String, String> prompts = index.getInitialPrompts(workingDirectory);
+        if (prompts == null || prompts.isEmpty()) return;
+        List<String> names = new ArrayList<>(prompts.keySet());
+        String currentDefault = index.getDefaultInitialPromptName(workingDirectory);
+
         org.eclipse.swt.widgets.Shell dlg = new org.eclipse.swt.widgets.Shell(
-                tree.getShell(), SWT.DIALOG_TRIM | SWT.APPLICATION_MODAL | SWT.RESIZE);
+                tree.getShell(), SWT.DIALOG_TRIM | SWT.APPLICATION_MODAL);
         dlg.setText("Default Initial Prompt for " + Path.of(workingDirectory).getFileName());
         dlg.setLayout(new org.eclipse.swt.layout.GridLayout(1, false));
 
-        org.eclipse.swt.widgets.Text textWidget = new org.eclipse.swt.widgets.Text(
-                dlg, SWT.BORDER | SWT.MULTI | SWT.WRAP | SWT.V_SCROLL);
-        textWidget.setText(currentText != null ? currentText : "");
-        org.eclipse.swt.layout.GridData textData = new org.eclipse.swt.layout.GridData(
-                SWT.FILL, SWT.FILL, true, true);
-        textWidget.setLayoutData(textData);
+        org.eclipse.swt.widgets.List listWidget = new org.eclipse.swt.widgets.List(
+                dlg, SWT.BORDER | SWT.SINGLE);
+        listWidget.setLayoutData(new org.eclipse.swt.layout.GridData(SWT.FILL, SWT.FILL, true, true));
+        listWidget.add("(none)");
+        for (String n : names) listWidget.add(n);
 
-        org.eclipse.swt.widgets.Composite buttonBar =
-                new org.eclipse.swt.widgets.Composite(dlg, SWT.NONE);
-        buttonBar.setLayoutData(new org.eclipse.swt.layout.GridData(SWT.RIGHT, SWT.CENTER, false, false));
-        buttonBar.setLayout(new org.eclipse.swt.layout.GridLayout(3, false));
+        // Pre-select current default
+        if (currentDefault != null) {
+            int idx = names.indexOf(currentDefault);
+            if (idx >= 0) listWidget.select(idx + 1); // +1 for "(none)"
+        } else {
+            listWidget.select(0);
+        }
 
-        org.eclipse.swt.widgets.Button okBtn =
-                new org.eclipse.swt.widgets.Button(buttonBar, SWT.PUSH);
+        org.eclipse.swt.widgets.Button okBtn = new org.eclipse.swt.widgets.Button(dlg, SWT.PUSH);
         okBtn.setText("OK");
+        okBtn.setLayoutData(new org.eclipse.swt.layout.GridData(SWT.RIGHT, SWT.CENTER, false, false));
         okBtn.addListener(SWT.Selection, ev -> {
-            SessionIndex idx = subapp.getSessionIndex();
-            if (idx != null) {
-                String entered = textWidget.getText();
-                if (entered == null || entered.trim().isEmpty()) {
-                    idx.clearDefaultInitialPrompt(workingDirectory);
-                } else {
-                    idx.setDefaultInitialPrompt(workingDirectory, entered);
-                }
+            int sel = listWidget.getSelectionIndex();
+            if (sel == 0) {
+                index.clearDefaultInitialPromptName(workingDirectory);
+            } else if (sel > 0) {
+                index.setDefaultInitialPromptName(workingDirectory, names.get(sel - 1));
             }
             dlg.dispose();
         });
 
-        org.eclipse.swt.widgets.Button clearBtn =
-                new org.eclipse.swt.widgets.Button(buttonBar, SWT.PUSH);
-        clearBtn.setText("Clear");
-        clearBtn.addListener(SWT.Selection, ev -> {
-            SessionIndex idx = subapp.getSessionIndex();
-            if (idx != null) idx.clearDefaultInitialPrompt(workingDirectory);
-            dlg.dispose();
-        });
-
-        org.eclipse.swt.widgets.Button cancelBtn =
-                new org.eclipse.swt.widgets.Button(buttonBar, SWT.PUSH);
-        cancelBtn.setText("Cancel");
-        cancelBtn.addListener(SWT.Selection, ev -> dlg.dispose());
-
         dlg.setDefaultButton(okBtn);
         dlg.pack();
-        dlg.setMinimumSize(500, 300);
-        dlg.setSize(500, 300);
+        dlg.setMinimumSize(250, 200);
+        dlg.setSize(250, 200);
         var parentBounds = tree.getShell().getBounds();
         var dlgSize = dlg.getSize();
         dlg.setLocation(
                 parentBounds.x + (parentBounds.width - dlgSize.x) / 2,
                 parentBounds.y + (parentBounds.height - dlgSize.y) / 2);
         dlg.open();
+    }
+
+    /** Manager for the project's initial prompt library (same dialog as system prompts). */
+    private void openEditInitialPromptsDialog(String workingDirectory) {
+        SessionIndex index = subapp.getSessionIndex();
+        if (index == null) return;
+        Map<String, String> current = index.getInitialPrompts(workingDirectory);
+
+        PromptLibraryDialog dialog = new PromptLibraryDialog(tree.getShell(),
+                current != null ? current : new LinkedHashMap<>(),
+                "Initial Prompts — " + Path.of(workingDirectory).getFileName(),
+                "Initial Prompt");
+        if (!dialog.open()) return;
+
+        index.setInitialPrompts(workingDirectory, dialog.getResult());
+
+        // Follow renames of the project's default; clear it if the entry is gone.
+        String def = index.getDefaultInitialPromptName(workingDirectory);
+        if (def != null) {
+            String renamed = dialog.getRenames().get(def);
+            if (renamed != null) {
+                index.setDefaultInitialPromptName(workingDirectory, renamed);
+            } else if (!dialog.getResult().containsKey(def)) {
+                index.clearDefaultInitialPromptName(workingDirectory);
+            }
+        }
     }
 
     private void openDefaultMcpDirsDialog(String workingDirectory, List<String> currentDirs) {
@@ -780,14 +808,6 @@ public class SessionListFrame extends SingletonFrame {
                 parentBounds.x + (parentBounds.width - dlgSize.x) / 2,
                 parentBounds.y + (parentBounds.height - dlgSize.y) / 2);
         dlg.open();
-    }
-
-    private static String previewSuffix(String text) {
-        if (text == null) return "";
-        String oneLine = text.replace("\n", " ").replace("\r", " ").trim();
-        if (oneLine.isEmpty()) return "";
-        if (oneLine.length() > 20) return " [" + oneLine.substring(0, 20) + "…]";
-        return " [" + oneLine + "]";
     }
 
     @Override

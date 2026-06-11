@@ -13,8 +13,10 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 public class SessionIndex {
@@ -103,20 +105,30 @@ public class SessionIndex {
         }
     }
 
-    public String getDefaultInitialPrompt(String workingDirectory) {
+    public Map<String, String> getInitialPrompts(String workingDirectory) {
         ProjectEntry p = getProject(workingDirectory);
-        return p != null ? p.defaultInitialPrompt : null;
+        return p != null ? p.initialPrompts : null;
     }
 
-    public void setDefaultInitialPrompt(String workingDirectory, String text) {
-        getOrCreateProject(workingDirectory).defaultInitialPrompt = text;
+    public void setInitialPrompts(String workingDirectory, Map<String, String> prompts) {
+        getOrCreateProject(workingDirectory).initialPrompts = new LinkedHashMap<>(prompts);
         save();
     }
 
-    public void clearDefaultInitialPrompt(String workingDirectory) {
+    public String getDefaultInitialPromptName(String workingDirectory) {
+        ProjectEntry p = getProject(workingDirectory);
+        return p != null ? p.defaultInitialPromptName : null;
+    }
+
+    public void setDefaultInitialPromptName(String workingDirectory, String name) {
+        getOrCreateProject(workingDirectory).defaultInitialPromptName = name;
+        save();
+    }
+
+    public void clearDefaultInitialPromptName(String workingDirectory) {
         ProjectEntry p = getProject(workingDirectory);
         if (p != null) {
-            p.defaultInitialPrompt = null;
+            p.defaultInitialPromptName = null;
             save();
         }
     }
@@ -216,7 +228,21 @@ public class SessionIndex {
                     p.path = node.path("path").asText("");
                     p.nextSessionNumber = node.path("nextSessionNumber").asInt(1);
                     p.defaultPromptName = node.path("defaultPromptName").asText(null);
-                    p.defaultInitialPrompt = node.path("defaultInitialPrompt").asText(null);
+                    JsonNode initialPromptsNode = node.path("initialPrompts");
+                    if (initialPromptsNode.isObject()) {
+                        var it = initialPromptsNode.fields();
+                        while (it.hasNext()) {
+                            var field = it.next();
+                            p.initialPrompts.put(field.getKey(), field.getValue().asText(""));
+                        }
+                    }
+                    p.defaultInitialPromptName = node.path("defaultInitialPromptName").asText(null);
+                    // Legacy single default initial prompt -> migrate into the library
+                    String legacyInitial = node.path("defaultInitialPrompt").asText(null);
+                    if (legacyInitial != null && p.initialPrompts.isEmpty()) {
+                        p.initialPrompts.put("default", legacyInitial);
+                        p.defaultInitialPromptName = "default";
+                    }
                     p.defaultModel = node.path("defaultModel").asText(null);
                     p.projectInstructions = node.path("projectInstructions").asText(null);
                     JsonNode mcpDirsNode = node.path("defaultMcpDirs");
@@ -286,7 +312,13 @@ public class SessionIndex {
                 node.put("path", p.path);
                 node.put("nextSessionNumber", p.nextSessionNumber);
                 if (p.defaultPromptName != null) node.put("defaultPromptName", p.defaultPromptName);
-                if (p.defaultInitialPrompt != null) node.put("defaultInitialPrompt", p.defaultInitialPrompt);
+                if (p.initialPrompts != null && !p.initialPrompts.isEmpty()) {
+                    ObjectNode initialPromptsNode = node.putObject("initialPrompts");
+                    for (Map.Entry<String, String> e : p.initialPrompts.entrySet()) {
+                        initialPromptsNode.put(e.getKey(), e.getValue());
+                    }
+                }
+                if (p.defaultInitialPromptName != null) node.put("defaultInitialPromptName", p.defaultInitialPromptName);
                 if (p.defaultModel != null) node.put("defaultModel", p.defaultModel);
                 if (p.projectInstructions != null) node.put("projectInstructions", p.projectInstructions);
                 if (p.defaultMcpDirs != null && !p.defaultMcpDirs.isEmpty()) {

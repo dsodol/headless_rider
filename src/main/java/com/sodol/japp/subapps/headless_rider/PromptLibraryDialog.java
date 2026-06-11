@@ -22,15 +22,17 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 
 /**
- * CRUD dialog for the system-prompt library.
+ * CRUD dialog for a named prompt library (system prompts, initial prompts).
  * Operates on a working copy; caller commits the result via {@link #getResult}
  * and {@link #getRenames} when {@link #open} returns true.
  */
-public class SystemPromptDialog extends Dialog {
+public class PromptLibraryDialog extends Dialog {
     private static final Logger log = LoggerFactory.getLogger(MethodHandles.lookup().lookupClass());
 
     private final LinkedHashMap<String, String> working;
     private final LinkedHashMap<String, String> renames = new LinkedHashMap<>();
+    private final String title;
+    private final String noun;
     private boolean confirmed;
 
     private List nameList;
@@ -39,15 +41,21 @@ public class SystemPromptDialog extends Dialog {
     private Button renameButton;
     private Button deleteButton;
 
-    public SystemPromptDialog(Shell parent, Map<String, String> initial) {
+    /**
+     * @param title shell title, e.g. "System Prompts"
+     * @param noun  singular label for item dialogs, e.g. "System Prompt"
+     */
+    public PromptLibraryDialog(Shell parent, Map<String, String> initial, String title, String noun) {
         super(parent, SWT.DIALOG_TRIM | SWT.APPLICATION_MODAL);
         this.working = new LinkedHashMap<>(initial);
+        this.title = title;
+        this.noun = noun;
     }
 
     public boolean open() {
         Shell parent = getParent();
         Shell shell = new Shell(parent, SWT.DIALOG_TRIM | SWT.APPLICATION_MODAL | SWT.RESIZE);
-        shell.setText("System Prompts");
+        shell.setText(title);
         shell.setLayout(new GridLayout(2, false));
 
         nameList = new List(shell, SWT.BORDER | SWT.SINGLE | SWT.V_SCROLL);
@@ -102,20 +110,20 @@ public class SystemPromptDialog extends Dialog {
         nameList.addListener(SWT.Selection, e -> updateBodyAndButtons());
 
         addButton.addListener(SWT.Selection, e -> {
-            SystemPromptEditDialog editDialog = new SystemPromptEditDialog(shell, working.keySet());
-            SystemPromptEditDialog.Result r = editDialog.openForAdd();
+            PromptEditDialog editDialog = new PromptEditDialog(shell, working.keySet(), noun);
+            PromptEditDialog.Result r = editDialog.openForAdd();
             if (r != null) {
                 working.put(r.name(), r.text());
                 refreshList(r.name());
-                log.info("Added system prompt '{}'", r.name());
+                log.info("Added prompt '{}'", r.name());
             }
         });
 
         editButton.addListener(SWT.Selection, e -> {
             String name = selectedName();
             if (name == null) return;
-            SystemPromptEditDialog editDialog = new SystemPromptEditDialog(shell, working.keySet());
-            SystemPromptEditDialog.Result r = editDialog.openForEdit(name, working.get(name));
+            PromptEditDialog editDialog = new PromptEditDialog(shell, working.keySet(), noun);
+            PromptEditDialog.Result r = editDialog.openForEdit(name, working.get(name));
             if (r != null) {
                 if (!r.name().equals(name)) {
                     renameInPlace(name, r.name());
@@ -125,7 +133,7 @@ public class SystemPromptDialog extends Dialog {
                     working.put(name, r.text());
                 }
                 refreshList(r.name());
-                log.info("Edited system prompt '{}'", r.name());
+                log.info("Edited prompt '{}'", r.name());
             }
         });
 
@@ -144,19 +152,19 @@ public class SystemPromptDialog extends Dialog {
             renameInPlace(name, newName);
             renames.put(name, newName);
             refreshList(newName);
-            log.info("Renamed system prompt '{}' -> '{}'", name, newName);
+            log.info("Renamed prompt '{}' -> '{}'", name, newName);
         });
 
         deleteButton.addListener(SWT.Selection, e -> {
             String name = selectedName();
             if (name == null) return;
             MessageBox confirm = new MessageBox(shell, SWT.ICON_QUESTION | SWT.YES | SWT.NO);
-            confirm.setText("Delete System Prompt");
+            confirm.setText("Delete " + noun);
             confirm.setMessage("Delete '" + name + "'?");
             if (confirm.open() == SWT.YES) {
                 working.remove(name);
                 refreshList(null);
-                log.info("Deleted system prompt '{}'", name);
+                log.info("Deleted prompt '{}'", name);
             }
         });
 
