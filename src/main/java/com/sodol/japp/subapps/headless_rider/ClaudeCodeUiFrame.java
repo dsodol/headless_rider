@@ -121,6 +121,13 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
     private ChatInputAreaWithAttachments inputArea;
     private CTabFolder tabFolder;
 
+    // Regular pickup of the input draft (mirrors japp ClaudeFrame's input backup):
+    // focus-gated + change-gated periodic snapshot, so a crash/close never loses a draft.
+    private static final int BACKUP_INTERVAL_MS = 10_000;
+    private static final String INPUT_BACKUP_DIR = "data_runtime/cc_ui_input_backup";
+    private String lastBackedUpText = "";
+    private boolean backupTimerActive = false;
+
     // "Thinking..." activity indicator above the input area, driven by terminal output.
     private Composite thinkingBar;
     private Label thinkingLabel;
@@ -130,6 +137,14 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
     private volatile boolean outputArmed;
     private static final long THINKING_IDLE_MS = 1500;
     private static final long THINKING_TICK_MS = 500;
+
+    // Submit timing: after writing the body, wait until terminal output has been
+    // quiet for SUBMIT_QUIET_MS (body fully echoed/ingested) before sending the lone
+    // CR, re-checking every SUBMIT_POLL_MS, with SUBMIT_MAX_WAIT_MS as a hard fallback.
+    // Replaces the old fixed 40ms CR that raced the TUI and corrupted large messages.
+    private static final long SUBMIT_QUIET_MS = 80;
+    private static final int SUBMIT_POLL_MS = 20;
+    private static final long SUBMIT_MAX_WAIT_MS = 1500;
 
     // Properties launch summary + the claude.ai bridge session discovered from the transcript.
     private org.eclipse.swt.widgets.Text infoText;
@@ -495,6 +510,9 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
         inputArea.setBlurbButtonListener(e -> showBlurbs());
         // Become the snippets target while the input has focus (same as HeadlessRiderFrame).
         inputArea.getInputText().addListener(SWT.FocusIn, e -> SnippetsFrame.registerSnippetTarget(this));
+        // Regular pickup of the draft while the input is focused (same idiom as ClaudeFrame).
+        inputArea.getInputText().addListener(SWT.FocusIn, e -> startBackupTimer());
+        inputArea.getInputText().addListener(SWT.FocusOut, e -> stopBackupTimer());
         sashForm.setWeights(new int[]{4, 1});
 
         populateDirList();
@@ -1131,6 +1149,12 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
         }
         if (prompt.isEmpty()) return;
 
+        // Log exactly what we send (typed text + attachment count). The full attachment
+        // file bodies are not logged — they can be large and are already on disk. This
+        // line is also the diagnostic for verifying the message reaches CC uncorrupted.
+        String typed = (text == null) ? "" : text;
+        log.info("CC UI #{} send ({} attachment(s)): {}", displayNumber, files.size(), typed);
+
         inputArea.clearAndFocus();
         // Reveal the Terminal on send — but not when the user is reading the Transcript.
         if (tabFolder != null && !tabFolder.isDisposed()
@@ -1144,14 +1168,29 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
         while (body.endsWith("\n")) body = body.substring(0, body.length() - 1);
         var engine = terminal.getEngine();
         engine.write(body);
-        // Submit as a separate, slightly-delayed keystroke. Body + CR written back-to-back
-        // land in one PTY read, and the claude TUI absorbs the trailing CR as a soft newline
-        // instead of submitting. A short gap makes the CR arrive as its own keystroke.
-        getDisplay().timerExec(40, () -> {
-            if (terminal != null && !terminal.isDisposed() && terminal.isRunning()) {
-                terminal.getEngine().write("\r");
-            }
-        });
+        // Submit with a lone CR, but NOT on a fixed timer: a large/multi-line body takes
+        // longer than any fixed gap for the TUI to ingest, so a too-early CR submitted a
+        // truncated message and left the tail as residue for the next send (and a CR that
+        // coalesced into the body's PTY read was absorbed as a soft newline, submitting
+        // nothing). Instead, wait until terminal output has been quiet for SUBMIT_QUIET_MS
+        // (body fully echoed/ingested) before sending the CR, with a hard timeout fallback.
+        // This makes the CR arrive as its own PTY read after the whole body — reliable submit.
+        scheduleSubmitCr(System.currentTimeMillis() + SUBMIT_MAX_WAIT_MS);
+    }
+
+    /**
+     * Self-rescheduling submit: write the lone CR once terminal output has settled (the
+     * body is fully ingested) or the deadline passes. {@link #lastOutputMs} is updated by
+     * {@link #onTerminalOutput}; the body's own echo keeps it fresh until ingestion ends.
+     */
+    private void scheduleSubmitCr(long deadline) {
+        if (terminal == null || terminal.isDisposed() || !terminal.isRunning()) return;
+        long now = System.currentTimeMillis();
+        if (now - lastOutputMs >= SUBMIT_QUIET_MS || now >= deadline) {
+            terminal.getEngine().write("\r");
+            return;
+        }
+        getDisplay().timerExec(SUBMIT_POLL_MS, () -> scheduleSubmitCr(deadline));
     }
 
     // =========================================================================
@@ -1196,6 +1235,55 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
         outputArmed = false;
         if (isDisposed() || thinkingLabel == null || thinkingLabel.isDisposed()) return;
         thinkingLabel.setText(" "); // blank but keeps the bar's fixed slot in place
+    }
+
+    // =========================================================================
+    // Input draft backup (regular pickup of input area contents)
+    // =========================================================================
+    // Mirrors japp ClaudeFrame: a focus-gated, change-gated periodic snapshot of the
+    // input draft to data_runtime/cc_ui_input_backup/<timestamp>.txt, so a crash or
+    // close never loses typed-but-unsent text.
+
+    private void startBackupTimer() {
+        if (backupTimerActive) return;
+        backupTimerActive = true;
+        scheduleBackupCheck();
+        log.trace("CC UI #{} input backup timer started", displayNumber);
+    }
+
+    private void stopBackupTimer() {
+        backupTimerActive = false;
+        log.trace("CC UI #{} input backup timer stopped", displayNumber);
+    }
+
+    private void scheduleBackupCheck() {
+        if (!backupTimerActive || isDisposed()) return;
+        getDisplay().timerExec(BACKUP_INTERVAL_MS, this::checkAndBackupInput);
+    }
+
+    private void checkAndBackupInput() {
+        if (!backupTimerActive || isDisposed() || inputArea == null || inputArea.isDisposed()) {
+            return;
+        }
+        String currentText = inputArea.getText();
+        if (currentText != null && !currentText.isEmpty() && !currentText.equals(lastBackedUpText)) {
+            saveInputBackup(currentText);
+            lastBackedUpText = currentText;
+        }
+        scheduleBackupCheck();
+    }
+
+    private void saveInputBackup(String text) {
+        try {
+            Path backupDir = getApp().getWorkingDirectory().resolve(INPUT_BACKUP_DIR);
+            Files.createDirectories(backupDir);
+            String timestamp = LocalDateTime.now().format(Globals.FILENAME_TIMESTAMP_FORMAT);
+            Path backupFile = backupDir.resolve(timestamp + ".txt");
+            Files.writeString(backupFile, text, StandardCharsets.UTF_8);
+            log.trace("CC UI #{} input backed up to {}", displayNumber, backupFile.getFileName());
+        } catch (IOException e) {
+            log.warn("CC UI #{} failed to backup input: {}", displayNumber, e.getMessage());
+        }
     }
 
     @Override
@@ -1257,6 +1345,7 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
     public void handleCloseRequest() {
         log.debug("CC UI frame #{} close requested", displayNumber);
         transcriptPolling = false; // stop the tail timer
+        stopBackupTimer();         // stop the input-draft pickup timer
         if (bridgeWaiter != null) {
             bridgeWaiter.interrupt();
         }
