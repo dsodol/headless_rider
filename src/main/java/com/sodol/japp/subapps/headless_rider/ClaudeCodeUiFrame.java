@@ -557,11 +557,12 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
     private void startBridgeWaiter() {
         final Path cwd = ccCwd;
         final String sessionId = frameUuid;
+        final Path claudeConfigDir = ((HeadlessRiderSubapp) getOwnerSubapp()).resolvedClaudeDataDir();
         bridgeWaiter = new Thread(() -> {
             long deadline = System.currentTimeMillis() + BRIDGE_WAIT_TIMEOUT_MS;
             String bridgeId = null;
             while (System.currentTimeMillis() < deadline && !Thread.currentThread().isInterrupted()) {
-                Path file = CcTranscriptReader.locate(cwd, sessionId);
+                Path file = CcTranscriptReader.locate(claudeConfigDir, cwd, sessionId);
                 if (file != null) {
                     bridgeId = CcTranscriptReader.findBridgeSessionId(file);
                     if (bridgeId != null) break;
@@ -1034,7 +1035,8 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
         if (transcriptWebView == null || transcriptWebView.isDisposed()) return;
 
         if (transcriptFile == null) {
-            transcriptFile = CcTranscriptReader.locate(ccCwd, frameUuid);
+            transcriptFile = CcTranscriptReader.locate(
+                    ((HeadlessRiderSubapp) getOwnerSubapp()).resolvedClaudeDataDir(), ccCwd, frameUuid);
             if (transcriptFile == null) {
                 if (!transcriptNoneShown) {
                     transcriptNoneShown = true;

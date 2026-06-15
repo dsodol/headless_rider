@@ -25,10 +25,11 @@ import java.util.List;
  * Mines Claude Code's own on-disk session transcript and parses it into displayable entries.
  *
  * <p>Claude Code persists every session as an append-only JSON Lines file at
- * {@code %USERPROFILE%/.claude/projects/<encoded-cwd>/<session-id>.jsonl}. The encoded
- * directory name is the absolute working directory with every non-alphanumeric character
- * replaced by {@code -} (e.g. {@code C:\Users\dsodo\project\2026\headless_rider} becomes
- * {@code C--Users-dsodo-project-2026-headless-rider}).</p>
+ * {@code <CLAUDE_CONFIG_DIR>/projects/<encoded-cwd>/<session-id>.jsonl} (the config dir
+ * defaults to {@code %USERPROFILE%/.claude} but HeadlessRider may point it elsewhere). The
+ * encoded directory name is the absolute working directory with every non-alphanumeric
+ * character replaced by {@code -} (e.g. {@code C:\Users\dsodo\project\2026\headless_rider}
+ * becomes {@code C--Users-dsodo-project-2026-headless-rider}).</p>
  *
  * <p>The session id is the same UUID {@link ClaudeCodeUiFrame} passes to
  * {@code --session-id}/{@code --resume}, so a frame already holds everything needed to find
@@ -85,11 +86,19 @@ final class CcTranscriptReader {
      * Primary: the computed encoded directory. Fallback: scan every project subfolder for a
      * file named {@code <sessionId>.jsonl} (UUID is globally unique, so this survives encoding
      * quirks / CC version changes / a moved working directory). Returns null if not found.
+     *
+     * <p>Transcripts live under {@code <CLAUDE_CONFIG_DIR>/projects}. {@code claudeConfigDir} is
+     * the effective config dir — HeadlessRider's custom Claude Code data dir when that feature is
+     * on, or {@code null} to use the default {@code ~/.claude}. Passing the wrong base is why a
+     * transcript "isn't found" once the custom data dir is enabled.</p>
      */
-    static Path locate(Path cwd, String sessionId) {
+    static Path locate(Path claudeConfigDir, Path cwd, String sessionId) {
         if (cwd == null || sessionId == null || sessionId.isEmpty()) return null;
 
-        Path projects = Path.of(System.getProperty("user.home"), ".claude", "projects");
+        Path configDir = claudeConfigDir != null
+                ? claudeConfigDir
+                : Path.of(System.getProperty("user.home"), ".claude");
+        Path projects = configDir.resolve("projects");
         if (!Files.isDirectory(projects)) return null;
 
         String fileName = sessionId + ".jsonl";
