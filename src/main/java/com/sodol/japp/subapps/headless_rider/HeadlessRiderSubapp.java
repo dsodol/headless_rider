@@ -7,6 +7,7 @@ import com.sodol.dscw.mcp.generic.McpContext;
 import com.sodol.infra.SandboxRegistryRealPaths;
 import com.sodol.japp.core.*;
 import com.sodol.japp.core.cfg.DS_ORM;
+import com.sodol.japp.core.cfg.DS_Label;
 import com.sodol.japp.core.cfg.DS_SingleRowCfg;
 import com.sodol.japp.ui.ToolbarButton;
 import org.eclipse.swt.SWT;
@@ -38,6 +39,11 @@ public class HeadlessRiderSubapp extends Subapp implements DS_SingleRowCfg, Sess
     @DS_ORM protected int addinPort = 8210;
     @DS_ORM protected String addinStaticDir = "src_word_addin/HeadlessRider";
 
+    // When enabled, spawned `claude` processes get CLAUDE_CONFIG_DIR pointed at
+    // claudeDataDir (isolates HR's Claude Code state from the user's ~/.claude).
+    @DS_ORM @DS_Label("Use custom Claude Code data dir") protected boolean useClaudeDataDir = false;
+    @DS_ORM @DS_Label("Claude Code data dir (CLAUDE_CONFIG_DIR)") protected Path claudeDataDir;
+
     private static final String PROMPTS_FILE = "data/headless_rider_system_prompts.json";
 
     private ToolbarButton toolbarButton;
@@ -54,6 +60,39 @@ public class HeadlessRiderSubapp extends Subapp implements DS_SingleRowCfg, Sess
     public HeadlessRiderSubapp(App app) {
         super(app);
         sessionListFrame = new SessionListFrame(this);
+    }
+
+    /**
+     * Environment overrides for spawned {@code claude} processes — currently the
+     * Claude Code data dir via CLAUDE_CONFIG_DIR. Returns null when the feature is
+     * toggled off or no dir is set, in which case spawns inherit HR's environment
+     * (the default ~/.claude). Applies to both the headless and interactive paths.
+     */
+    public Map<String, String> claudeEnvOverride() {
+        Path dir = resolvedClaudeDataDir();
+        if (dir == null) {
+            return null;
+        }
+        try {
+            Files.createDirectories(dir);
+        } catch (Exception e) {
+            log.warn("Could not create Claude Code data dir {}: {}", dir, e.toString());
+        }
+        return Map.of("CLAUDE_CONFIG_DIR", dir.toString());
+    }
+
+    /** The configured Claude Code data dir when the feature is on, else null. Pure — no side effects. */
+    public Path resolvedClaudeDataDir() {
+        if (useClaudeDataDir && claudeDataDir != null && !claudeDataDir.toString().isBlank()) {
+            return claudeDataDir;
+        }
+        return null;
+    }
+
+    /** Human-readable Claude Code data dir for the session Properties tab. */
+    public String claudeDataDirLabel() {
+        Path dir = resolvedClaudeDataDir();
+        return dir != null ? dir.toString() : "(default - Claude Code's ~/.claude)";
     }
 
     @Override

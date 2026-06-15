@@ -16,6 +16,7 @@ import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
 /**
  * Wraps a Claude Code CLI session.
@@ -53,6 +54,9 @@ public class ClaudeCodeSession {
 
     /** When true, append the system prompt to CC's default instead of replacing it. */
     private boolean appendSystemPrompt;
+
+    /** Extra environment variables for the spawned process (e.g. CLAUDE_CONFIG_DIR), or null. */
+    private Map<String, String> envOverride;
 
     /**
      * Callbacks for a single execution. All fire on the reader thread.
@@ -132,6 +136,11 @@ public class ClaudeCodeSession {
         this.appendSystemPrompt = appendSystemPrompt;
     }
 
+    /** Extra environment variables applied to each spawned process, or null for none. */
+    public void setEnvOverride(Map<String, String> envOverride) {
+        this.envOverride = envOverride;
+    }
+
     /**
      * Send a message. Spawns a claude process, reads streaming response.
      *
@@ -178,6 +187,10 @@ public class ClaudeCodeSession {
             ProcessBuilder pb = new ProcessBuilder(command);
             pb.directory(workingDirectory.toFile());
             pb.redirectErrorStream(true);
+            if (envOverride != null && !envOverride.isEmpty()) {
+                pb.environment().putAll(envOverride);
+                log.debug("Env override applied: {}", envOverride.keySet());
+            }
             currentProcess = pb.start();
 
             // Write prompt to stdin (avoids command-line length limits and encoding issues)

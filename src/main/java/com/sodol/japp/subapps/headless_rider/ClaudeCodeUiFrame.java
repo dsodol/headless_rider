@@ -274,7 +274,8 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
         termTab.setText("Terminal");
         String command = buildCommand(resume);
         log.info("CC UI #{} launch: {}", displayNumber, command);
-        terminal = new TerminalControl(tabFolder, getApp(), command, wd);
+        java.util.Map<String, String> envOverride = ((HeadlessRiderSubapp) getOwnerSubapp()).claudeEnvOverride();
+        terminal = new TerminalControl(tabFolder, getApp(), command, wd, envOverride);
         terminal.setOnOutput(this::onTerminalOutput);
         termTab.setControl(terminal);
         if (channelEnabled) armDevChannelAutoConfirm();
@@ -793,6 +794,8 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
     /** Read-only launch summary for the Properties tab: command line, system prompt, etc. */
     private String buildPropertiesInfo(String command, String wdStr, boolean resume) {
         StringBuilder sb = new StringBuilder();
+        sb.append("CC data dir : ")
+                .append(((HeadlessRiderSubapp) getOwnerSubapp()).claudeDataDirLabel()).append('\n');
         sb.append("Working dir : ").append(wdStr).append('\n');
         sb.append("Session id  : ").append(frameUuid).append(resume ? "  (resume)" : "  (new)").append('\n');
         sb.append("Model       : ").append("default".equals(model)

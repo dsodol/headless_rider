@@ -521,6 +521,7 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
 
         session = new ClaudeCodeSession(wd, frameUuid, resume, sessionFile);
         session.setAppendSystemPrompt(appendSystemPrompt);
+        session.setEnvOverride(((HeadlessRiderSubapp) getOwnerSubapp()).claudeEnvOverride());
 
         // MCP config — same name as session file but with _mcp suffix
         mcpConfigFile = mcpConfigPathFromSession(sessionFile);
@@ -642,6 +643,13 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
         propsLayout.marginWidth = 8;
         propsLayout.marginHeight = 8;
         propsComposite.setLayout(propsLayout);
+
+        Label dataDirLabel = new Label(propsComposite, SWT.NONE);
+        dataDirLabel.setText("Claude Code data dir: "
+                + ((HeadlessRiderSubapp) getOwnerSubapp()).claudeDataDirLabel());
+        GridData dataDirLabelData = new GridData(SWT.LEFT, SWT.TOP, false, false);
+        dataDirLabelData.horizontalSpan = 2;
+        dataDirLabel.setLayoutData(dataDirLabelData);
 
         Label dirsLabel = new Label(propsComposite, SWT.NONE);
         dirsLabel.setText("MCP Directories:");
