@@ -383,7 +383,6 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
     @DS_ORM protected int sashWeightTop = 75;
     @DS_ORM protected int sashWeightBottom = 25;
 
-    private static final String CHATS_DIR = "data_runtime/headless_rider_chats";
 
     private String systemPrompt;
     private String initialPrompt;
@@ -480,7 +479,7 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
 
         // Session file
         Path wd = workingDirectory != null ? Path.of(workingDirectory) : getApp().getWorkingDirectory();
-        Path chatsDir = getApp().getWorkingDirectory().resolve(CHATS_DIR);
+        Path chatsDir = ((HeadlessRiderSubapp) getOwnerSubapp()).getChatsDir();
         sessionFile = resolveSessionFile(chatsDir, frameUuid);
         boolean resume = false;
 

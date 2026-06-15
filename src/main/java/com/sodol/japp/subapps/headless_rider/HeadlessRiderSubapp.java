@@ -44,6 +44,12 @@ public class HeadlessRiderSubapp extends Subapp implements DS_SingleRowCfg, Sess
     @DS_ORM @DS_Label("Use custom Claude Code data dir") protected boolean useClaudeDataDir = false;
     @DS_ORM @DS_Label("Claude Code data dir (CLAUDE_CONFIG_DIR)") protected Path claudeDataDir;
 
+    // Where HR keeps its own chat database (session files + index.json). Blank = the
+    // default CHATS_DIR (relative to the working dir). Snapshotted at startup into
+    // chatsDirResolved, so a change takes effect only on restart; existing chats are
+    // not auto-migrated.
+    @DS_ORM @DS_Label("HR data/storage dir (blank = default; restart to apply)") protected Path hrDataDir;
+
     private static final String PROMPTS_FILE = "data/headless_rider_system_prompts.json";
 
     private ToolbarButton toolbarButton;
@@ -51,6 +57,8 @@ public class HeadlessRiderSubapp extends Subapp implements DS_SingleRowCfg, Sess
     private MenuItem removeDirMenuItem;
     private MenuItem editPromptsMenuItem;
     private SessionIndex sessionIndex;
+    // The HR storage dir resolved once at startup (the live source of truth for this run).
+    private Path chatsDirResolved;
     private SessionListFrame sessionListFrame;
     private HrMcpServerBackend mcpServer;
     private final ChannelHub channelHub = new ChannelHub();
@@ -89,6 +97,31 @@ public class HeadlessRiderSubapp extends Subapp implements DS_SingleRowCfg, Sess
         return null;
     }
 
+    /**
+     * Where HR keeps its chat database (session files + index.json) — the single source
+     * of truth for the storage location this run. Returns the value snapshotted at
+     * startup (see {@link #initSubapp()}), so changing the setting takes effect only on
+     * restart and every consumer (index, frames, cleanup) stays on one consistent dir.
+     * Falls back to a live resolve if called before init (shouldn't happen in practice).
+     */
+    public Path getChatsDir() {
+        return chatsDirResolved != null ? chatsDirResolved : resolveChatsDir();
+    }
+
+    /**
+     * Compute the HR storage dir from the current setting: an absolute configured value
+     * is used as-is; a relative one is resolved against the working dir; blank falls back
+     * to the default CHATS_DIR. Pure — no side effects.
+     */
+    private Path resolveChatsDir() {
+        if (hrDataDir != null && !hrDataDir.toString().isBlank()) {
+            return hrDataDir.isAbsolute()
+                    ? hrDataDir
+                    : app.getWorkingDirectory().resolve(hrDataDir);
+        }
+        return app.getWorkingDirectory().resolve(CHATS_DIR);
+    }
+
     /** Human-readable Claude Code data dir for the session Properties tab. */
     public String claudeDataDirLabel() {
         Path dir = resolvedClaudeDataDir();
@@ -99,9 +132,12 @@ public class HeadlessRiderSubapp extends Subapp implements DS_SingleRowCfg, Sess
     public void initSubapp() {
         loadCfg();
 
+        // Snapshot the HR storage dir once; getChatsDir() returns this for the whole run.
+        chatsDirResolved = resolveChatsDir();
+
         promptLibrary = SystemPromptLibrary.load(app.getWorkingDirectory().resolve(PROMPTS_FILE));
 
-        Path chatsDir = app.getWorkingDirectory().resolve(CHATS_DIR);
+        Path chatsDir = getChatsDir();
         sessionIndex = new SessionIndex(chatsDir);
         sessionIndex.load();
         sessionListFrame.refresh();
@@ -369,7 +405,7 @@ public class HeadlessRiderSubapp extends Subapp implements DS_SingleRowCfg, Sess
         java.util.List<String> removedFiles = sessionIndex.removeDirectory(dir);
 
         // Delete session files from disk
-        Path chatsDir = app.getWorkingDirectory().resolve(CHATS_DIR);
+        Path chatsDir = getChatsDir();
         for (String fileName : removedFiles) {
             deleteSessionFiles(chatsDir, fileName);
         }
@@ -386,7 +422,7 @@ public class HeadlessRiderSubapp extends Subapp implements DS_SingleRowCfg, Sess
     public void removeSessions(java.util.List<String> sessionIds) {
         if (sessionIds == null || sessionIds.isEmpty()) return;
 
-        Path chatsDir = app.getWorkingDirectory().resolve(CHATS_DIR);
+        Path chatsDir = getChatsDir();
         int removed = 0;
         for (String id : sessionIds) {
             // Close an open frame for this session, if any (maps are keyed by uuid == sessionId)
@@ -606,7 +642,7 @@ public class HeadlessRiderSubapp extends Subapp implements DS_SingleRowCfg, Sess
         SessionIndex.SessionEntry entry = sessionIndex != null
                 ? sessionIndex.findBySessionId(sessionId) : null;
         if (entry != null && entry.fileName != null) {
-            Path file = app.getWorkingDirectory().resolve(CHATS_DIR).resolve(entry.fileName);
+            Path file = getChatsDir().resolve(entry.fileName);
             rewriteSessionHeaderName(file, newName);
         }
 

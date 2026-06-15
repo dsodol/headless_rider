@@ -61,7 +61,6 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
     private static final Logger log = LoggerFactory.getLogger(MethodHandles.lookup().lookupClass());
     private static final ObjectMapper mapper = new ObjectMapper();
 
-    private static final String CHATS_DIR = "data_runtime/headless_rider_chats";
     private static final String BLURBS_FILE = "hr_blurbs.json"; // shared with HeadlessRiderFrame
     // "default" means: pass no --model flag, let Claude Code use its configured default.
     private static final String DEFAULT_MODEL = "default";
@@ -210,7 +209,7 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
 
         Path wd = workingDirectory != null ? Path.of(workingDirectory) : getApp().getWorkingDirectory();
         ccCwd = wd;
-        Path chatsDir = getApp().getWorkingDirectory().resolve(CHATS_DIR);
+        Path chatsDir = ((HeadlessRiderSubapp) getOwnerSubapp()).getChatsDir();
 
         // Resume iff the session file already exists (it is created together with the
         // first launch, so its presence on a later open means we launched before).
