@@ -1159,6 +1159,15 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
         String typed = (text == null) ? "" : text;
         log.info("CC UI #{} send ({} attachment(s)): {}", displayNumber, files.size(), typed);
 
+        // Back up the sent text too, not just periodic drafts: the input is cleared right
+        // below, and the focus+change-gated draft timer may never have ticked for a message
+        // that was typed and sent within one interval — so without this the message would
+        // never reach the backup folder. Same store/semantics as the periodic snapshot
+        // (typed text only; attachments are already on disk).
+        if (!typed.isBlank()) {
+            saveInputBackup(typed);
+        }
+
         inputArea.clearAndFocus();
         // Reveal the Terminal on send — but not when the user is reading the Transcript.
         if (tabFolder != null && !tabFolder.isDisposed()
