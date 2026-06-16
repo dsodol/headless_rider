@@ -642,26 +642,18 @@ public class SessionListFrame extends SingletonFrame {
             return;
         }
 
-        Boolean includeToolResults = askIncludeToolResults();
-        if (includeToolResults == null) return; // cancelled
-
-        org.eclipse.swt.widgets.FileDialog fd =
-                new org.eclipse.swt.widgets.FileDialog(getShell(), SWT.SAVE);
-        fd.setText("Export Transcript as Markdown");
-        fd.setFilterExtensions(new String[]{"*.md", "*.*"});
-        fd.setFileName(defaultExportFileName(entry.chatName));
-        fd.setOverwrite(true);
-        String target = fd.open();
-        if (target == null) return;
+        Path defaultDir = (cwd != null) ? cwd : subapp.getChatsDir();
+        ExportChoice choice = promptExport(defaultDir, defaultExportFileName(entry.chatName));
+        if (choice == null) return; // cancelled
 
         try {
             List<CcTranscriptReader.Entry> entries =
                     CcTranscriptReader.parseFrom(jsonl, 0, false).entries();
             String exportedAt = LocalDateTime.now().format(Globals.TIMESTAMP_FORMAT);
-            String md = CcTranscriptMarkdown.render(entries, includeToolResults,
+            String md = CcTranscriptMarkdown.render(entries, choice.includeToolResults(),
                     entry.chatName, entry.workingDirectory, entry.sessionId, entry.model, exportedAt);
-            Files.writeString(Path.of(target), md, StandardCharsets.UTF_8);
-            log.info("Exported CC UI session '{}' ({}) to {}", entry.chatName, entry.sessionId, target);
+            Files.writeString(choice.target(), md, StandardCharsets.UTF_8);
+            log.info("Exported CC UI session '{}' ({}) to {}", entry.chatName, entry.sessionId, choice.target());
         } catch (IOException ex) {
             log.error("Failed to export transcript for session {}", entry.sessionId, ex);
             org.eclipse.swt.widgets.MessageBox mb =
@@ -672,35 +664,103 @@ public class SessionListFrame extends SingletonFrame {
         }
     }
 
+    /** Result of the export dialog: the chosen target file and whether to include tool results. */
+    private record ExportChoice(Path target, boolean includeToolResults) {}
+
     /**
-     * Modal prompt with a single "Include tool results" checkbox (default off). Returns
-     * {@code true}/{@code false} for the choice, or {@code null} if the user cancelled.
+     * Modal export dialog: an "Include tool results" checkbox (default off), a file-name field
+     * pre-filled with {@code defaultDir/defaultName}, and a "..." button that opens the native
+     * save dialog to pick/replace the path. Returns the choice, or {@code null} if cancelled.
+     * A relative path typed into the field is resolved against {@code defaultDir}.
      */
-    private Boolean askIncludeToolResults() {
+    private ExportChoice promptExport(Path defaultDir, String defaultName) {
         org.eclipse.swt.widgets.Shell dlg = new org.eclipse.swt.widgets.Shell(
                 getShell(), SWT.DIALOG_TRIM | SWT.APPLICATION_MODAL);
-        dlg.setText("Export Transcript");
-        dlg.setLayout(new org.eclipse.swt.layout.GridLayout(2, false));
+        dlg.setText("Export Transcript as Markdown");
+        dlg.setLayout(new org.eclipse.swt.layout.GridLayout(3, false));
 
+        // Include tool results (spans the row)
         org.eclipse.swt.widgets.Button cb = new org.eclipse.swt.widgets.Button(dlg, SWT.CHECK);
         cb.setText("Include tool results");
         cb.setSelection(false);
         org.eclipse.swt.layout.GridData cbData =
                 new org.eclipse.swt.layout.GridData(SWT.FILL, SWT.CENTER, true, false);
-        cbData.horizontalSpan = 2;
+        cbData.horizontalSpan = 3;
         cb.setLayoutData(cbData);
 
-        org.eclipse.swt.widgets.Button exportBtn = new org.eclipse.swt.widgets.Button(dlg, SWT.PUSH);
-        exportBtn.setText("Export...");
-        exportBtn.setLayoutData(new org.eclipse.swt.layout.GridData(SWT.RIGHT, SWT.CENTER, true, false));
+        // File:  [ path field ]  [ ... ]
+        new org.eclipse.swt.widgets.Label(dlg, SWT.NONE).setText("File:");
+        org.eclipse.swt.widgets.Text fileField = new org.eclipse.swt.widgets.Text(dlg, SWT.BORDER);
+        org.eclipse.swt.layout.GridData fieldData =
+                new org.eclipse.swt.layout.GridData(SWT.FILL, SWT.CENTER, true, false);
+        fieldData.widthHint = 380;
+        fileField.setLayoutData(fieldData);
+        fileField.setText(defaultDir.resolve(defaultName).toString());
 
-        org.eclipse.swt.widgets.Button cancelBtn = new org.eclipse.swt.widgets.Button(dlg, SWT.PUSH);
+        org.eclipse.swt.widgets.Button browseBtn = new org.eclipse.swt.widgets.Button(dlg, SWT.PUSH);
+        browseBtn.setText("...");
+        browseBtn.addListener(SWT.Selection, e -> {
+            org.eclipse.swt.widgets.FileDialog fd =
+                    new org.eclipse.swt.widgets.FileDialog(dlg, SWT.SAVE);
+            fd.setText("Export Transcript as Markdown");
+            fd.setFilterExtensions(new String[]{"*.md", "*.*"});
+            fd.setOverwrite(true);
+            try {
+                Path cur = Path.of(fileField.getText().isBlank() ? defaultName : fileField.getText());
+                if (cur.getParent() != null) fd.setFilterPath(cur.getParent().toString());
+                fd.setFileName(cur.getFileName() != null ? cur.getFileName().toString() : defaultName);
+            } catch (java.nio.file.InvalidPathException ignored) {
+                fd.setFilterPath(defaultDir.toString());
+                fd.setFileName(defaultName);
+            }
+            String chosen = fd.open();
+            if (chosen != null) fileField.setText(chosen);
+        });
+
+        // Button bar (Export / Cancel), right-aligned, spanning the row
+        org.eclipse.swt.widgets.Composite bar = new org.eclipse.swt.widgets.Composite(dlg, SWT.NONE);
+        org.eclipse.swt.layout.GridData barData =
+                new org.eclipse.swt.layout.GridData(SWT.RIGHT, SWT.CENTER, true, false);
+        barData.horizontalSpan = 3;
+        bar.setLayoutData(barData);
+        bar.setLayout(new org.eclipse.swt.layout.GridLayout(2, true));
+
+        org.eclipse.swt.widgets.Button exportBtn = new org.eclipse.swt.widgets.Button(bar, SWT.PUSH);
+        exportBtn.setText("Export");
+        exportBtn.setLayoutData(new org.eclipse.swt.layout.GridData(SWT.FILL, SWT.CENTER, true, false));
+        org.eclipse.swt.widgets.Button cancelBtn = new org.eclipse.swt.widgets.Button(bar, SWT.PUSH);
         cancelBtn.setText("Cancel");
+        cancelBtn.setLayoutData(new org.eclipse.swt.layout.GridData(SWT.FILL, SWT.CENTER, true, false));
 
-        final Boolean[] result = {null};
-        exportBtn.addListener(SWT.Selection, e -> { result[0] = cb.getSelection(); dlg.dispose(); });
+        final ExportChoice[] result = {null};
+        exportBtn.addListener(SWT.Selection, e -> {
+            String p = fileField.getText().trim();
+            if (p.isEmpty()) {
+                org.eclipse.swt.widgets.MessageBox mb =
+                        new org.eclipse.swt.widgets.MessageBox(dlg, SWT.ICON_WARNING | SWT.OK);
+                mb.setText("Export Transcript");
+                mb.setMessage("Please choose a file name.");
+                mb.open();
+                return;
+            }
+            Path target;
+            try {
+                target = Path.of(p);
+                if (!target.isAbsolute()) target = defaultDir.resolve(p);
+            } catch (java.nio.file.InvalidPathException ipe) {
+                org.eclipse.swt.widgets.MessageBox mb =
+                        new org.eclipse.swt.widgets.MessageBox(dlg, SWT.ICON_WARNING | SWT.OK);
+                mb.setText("Export Transcript");
+                mb.setMessage("Invalid file path.");
+                mb.open();
+                return;
+            }
+            result[0] = new ExportChoice(target, cb.getSelection());
+            dlg.dispose();
+        });
         cancelBtn.addListener(SWT.Selection, e -> { result[0] = null; dlg.dispose(); });
 
+        dlg.setDefaultButton(exportBtn);
         dlg.pack();
         var pb = getShell().getBounds();
         var ds = dlg.getSize();
