@@ -1184,7 +1184,15 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
         String body = prompt.toString().replace("\r\n", "\n").replace('\r', '\n');
         while (body.endsWith("\n")) body = body.substring(0, body.length() - 1);
         var engine = terminal.getEngine();
-        engine.write(body);
+        // Deliver as a bracketed paste when the TUI has enabled mode 2004 (DECSET
+        // 2004): the whole body is ingested atomically, so a fast bulk write can't
+        // outrun the TUI's input handling and drop characters on large messages.
+        // ESC is the octal escape \033 to dodge the unicode-escape write hazard.
+        if (engine.getBuffer().isBracketedPaste()) {
+            engine.write("\033[200~" + body + "\033[201~");
+        } else {
+            engine.write(body);
+        }
         // Submit with a lone CR, but NOT on a fixed timer: a large/multi-line body takes
         // longer than any fixed gap for the TUI to ingest, so a too-early CR submitted a
         // truncated message and left the tail as residue for the next send (and a CR that
