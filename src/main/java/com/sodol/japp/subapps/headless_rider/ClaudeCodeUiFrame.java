@@ -126,6 +126,9 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
     private static final String INPUT_BACKUP_DIR = "data_runtime/cc_ui_input_backup";
     private String lastBackedUpText = "";
     private boolean backupTimerActive = false;
+    // Monotonic per-frame counter so two backups in the same wall-clock second (the timestamp
+    // format is second-resolution) get distinct filenames instead of overwriting each other.
+    private int inputBackupSeq = 0;
 
     // "Thinking..." activity indicator above the input area, driven by terminal output.
     private Composite thinkingBar;
@@ -1130,11 +1133,27 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
      * (0x0D) submits. Without the translation, the first line break would submit the prompt.
      */
     private void sendInputToTerminal() {
-        if (terminal == null || terminal.isDisposed() || !terminal.isRunning()) return;
-
         String text = inputArea.getText();
         List<Path> files = inputArea.getAttachedFiles();
         if ((text == null || text.trim().isEmpty()) && files.isEmpty()) return;
+
+        // Persist the message FIRST — before any guard, before clearAndFocus(), before the
+        // terminal write/submit can race or fail. A send from the input box must be recorded
+        // (logged + backed up) no matter what happens next, so it can never be silently lost.
+        // The full attachment file bodies are not logged/backed up — they can be large and are
+        // already on disk; we capture the typed text, which is what would otherwise vanish.
+        String typed = (text == null) ? "" : text;
+        log.info("CC UI #{} send ({} attachment(s)): {}", displayNumber, files.size(), typed);
+        if (!typed.isBlank()) {
+            saveInputBackup(typed);
+        }
+
+        // Terminal must be alive to deliver. If not, the message is already logged+backed up
+        // above; leave it in the input box (do NOT clear) so the user can retry.
+        if (terminal == null || terminal.isDisposed() || !terminal.isRunning()) {
+            log.warn("CC UI #{}: terminal not running — message backed up but NOT delivered", displayNumber);
+            return;
+        }
 
         // Combine attachments (file contents) then typed text, mirroring HeadlessRiderFrame.
         StringBuilder prompt = new StringBuilder();
@@ -1152,21 +1171,6 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
             prompt.append(text);
         }
         if (prompt.isEmpty()) return;
-
-        // Log exactly what we send (typed text + attachment count). The full attachment
-        // file bodies are not logged — they can be large and are already on disk. This
-        // line is also the diagnostic for verifying the message reaches CC uncorrupted.
-        String typed = (text == null) ? "" : text;
-        log.info("CC UI #{} send ({} attachment(s)): {}", displayNumber, files.size(), typed);
-
-        // Back up the sent text too, not just periodic drafts: the input is cleared right
-        // below, and the focus+change-gated draft timer may never have ticked for a message
-        // that was typed and sent within one interval — so without this the message would
-        // never reach the backup folder. Same store/semantics as the periodic snapshot
-        // (typed text only; attachments are already on disk).
-        if (!typed.isBlank()) {
-            saveInputBackup(typed);
-        }
 
         inputArea.clearAndFocus();
         // Reveal the Terminal on send — but not when the user is reading the Transcript.
@@ -1291,7 +1295,9 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
             Path backupDir = getApp().getWorkingDirectory().resolve(INPUT_BACKUP_DIR);
             Files.createDirectories(backupDir);
             String timestamp = LocalDateTime.now().format(Globals.FILENAME_TIMESTAMP_FORMAT);
-            Path backupFile = backupDir.resolve(timestamp + ".txt");
+            // Unique within a run and across concurrent frames: second-resolution timestamp
+            // alone collides, so disambiguate with the frame id + a monotonic counter.
+            Path backupFile = backupDir.resolve(timestamp + "_d" + displayNumber + "_" + (++inputBackupSeq) + ".txt");
             Files.writeString(backupFile, text, StandardCharsets.UTF_8);
             log.trace("CC UI #{} input backed up to {}", displayNumber, backupFile.getFileName());
         } catch (IOException e) {
