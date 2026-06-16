@@ -23,14 +23,19 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.lang.invoke.MethodHandles;
 import org.eclipse.swt.widgets.DirectoryDialog;
 
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+
+import com.sodol.japp.core.Globals;
 
 public class SessionListFrame extends SingletonFrame {
     private static final Logger log = LoggerFactory.getLogger(MethodHandles.lookup().lookupClass());
@@ -157,6 +162,17 @@ public class SessionListFrame extends SingletonFrame {
                         refresh();
                     }
                 });
+            }
+
+            // "Export as Markdown..." — only on CC UI sessions; sourced from the CC transcript.
+            if (sessionId != null) {
+                SessionIndex idx = subapp.getSessionIndex();
+                SessionIndex.SessionEntry entry = idx != null ? idx.findBySessionId(sessionId) : null;
+                if (entry != null && SessionKind.CC_UI.key.equals(entry.kind)) {
+                    MenuItem exportItem = new MenuItem(menu, SWT.PUSH);
+                    exportItem.setText("Export as Markdown...");
+                    exportItem.addListener(SWT.Selection, ev -> exportSessionAsMarkdown(entry));
+                }
             }
 
             // "Set Default Prompt..." — only on directory nodes
@@ -607,6 +623,102 @@ public class SessionListFrame extends SingletonFrame {
 
     private void updateDirectoryLabels() {
         // No-op: hierarchical tree uses short segment names, no truncation needed
+    }
+
+    /**
+     * Export a CC UI session's conversation to a Markdown file, sourced from Claude Code's own
+     * transcript JSONL (same data as the Transcript tab). Tool results are excluded unless the
+     * user opts in. Offered only for CC_UI-kind sessions (see the context-menu wiring).
+     */
+    private void exportSessionAsMarkdown(SessionIndex.SessionEntry entry) {
+        Path cwd = entry.workingDirectory != null ? Path.of(entry.workingDirectory) : null;
+        Path jsonl = CcTranscriptReader.locate(subapp.resolvedClaudeDataDir(), cwd, entry.sessionId);
+        if (jsonl == null) {
+            org.eclipse.swt.widgets.MessageBox mb =
+                    new org.eclipse.swt.widgets.MessageBox(getShell(), SWT.ICON_INFORMATION | SWT.OK);
+            mb.setText("Export Transcript");
+            mb.setMessage("No Claude Code transcript found for this session.");
+            mb.open();
+            return;
+        }
+
+        Boolean includeToolResults = askIncludeToolResults();
+        if (includeToolResults == null) return; // cancelled
+
+        org.eclipse.swt.widgets.FileDialog fd =
+                new org.eclipse.swt.widgets.FileDialog(getShell(), SWT.SAVE);
+        fd.setText("Export Transcript as Markdown");
+        fd.setFilterExtensions(new String[]{"*.md", "*.*"});
+        fd.setFileName(defaultExportFileName(entry.chatName));
+        fd.setOverwrite(true);
+        String target = fd.open();
+        if (target == null) return;
+
+        try {
+            List<CcTranscriptReader.Entry> entries =
+                    CcTranscriptReader.parseFrom(jsonl, 0, false).entries();
+            String exportedAt = LocalDateTime.now().format(Globals.TIMESTAMP_FORMAT);
+            String md = CcTranscriptMarkdown.render(entries, includeToolResults,
+                    entry.chatName, entry.workingDirectory, entry.sessionId, entry.model, exportedAt);
+            Files.writeString(Path.of(target), md, StandardCharsets.UTF_8);
+            log.info("Exported CC UI session '{}' ({}) to {}", entry.chatName, entry.sessionId, target);
+        } catch (IOException ex) {
+            log.error("Failed to export transcript for session {}", entry.sessionId, ex);
+            org.eclipse.swt.widgets.MessageBox mb =
+                    new org.eclipse.swt.widgets.MessageBox(getShell(), SWT.ICON_ERROR | SWT.OK);
+            mb.setText("Export Failed");
+            mb.setMessage("Could not export the transcript:\n" + ex.getMessage());
+            mb.open();
+        }
+    }
+
+    /**
+     * Modal prompt with a single "Include tool results" checkbox (default off). Returns
+     * {@code true}/{@code false} for the choice, or {@code null} if the user cancelled.
+     */
+    private Boolean askIncludeToolResults() {
+        org.eclipse.swt.widgets.Shell dlg = new org.eclipse.swt.widgets.Shell(
+                getShell(), SWT.DIALOG_TRIM | SWT.APPLICATION_MODAL);
+        dlg.setText("Export Transcript");
+        dlg.setLayout(new org.eclipse.swt.layout.GridLayout(2, false));
+
+        org.eclipse.swt.widgets.Button cb = new org.eclipse.swt.widgets.Button(dlg, SWT.CHECK);
+        cb.setText("Include tool results");
+        cb.setSelection(false);
+        org.eclipse.swt.layout.GridData cbData =
+                new org.eclipse.swt.layout.GridData(SWT.FILL, SWT.CENTER, true, false);
+        cbData.horizontalSpan = 2;
+        cb.setLayoutData(cbData);
+
+        org.eclipse.swt.widgets.Button exportBtn = new org.eclipse.swt.widgets.Button(dlg, SWT.PUSH);
+        exportBtn.setText("Export...");
+        exportBtn.setLayoutData(new org.eclipse.swt.layout.GridData(SWT.RIGHT, SWT.CENTER, true, false));
+
+        org.eclipse.swt.widgets.Button cancelBtn = new org.eclipse.swt.widgets.Button(dlg, SWT.PUSH);
+        cancelBtn.setText("Cancel");
+
+        final Boolean[] result = {null};
+        exportBtn.addListener(SWT.Selection, e -> { result[0] = cb.getSelection(); dlg.dispose(); });
+        cancelBtn.addListener(SWT.Selection, e -> { result[0] = null; dlg.dispose(); });
+
+        dlg.pack();
+        var pb = getShell().getBounds();
+        var ds = dlg.getSize();
+        dlg.setLocation(pb.x + (pb.width - ds.x) / 2, pb.y + (pb.height - ds.y) / 2);
+        dlg.open();
+
+        org.eclipse.swt.widgets.Display display = getShell().getDisplay();
+        while (!dlg.isDisposed()) {
+            if (!display.readAndDispatch()) display.sleep();
+        }
+        return result[0];
+    }
+
+    /** Filename-safe default: {@code <chatName>_<timestamp>.md}. */
+    private static String defaultExportFileName(String chatName) {
+        String base = (chatName == null || chatName.isBlank()) ? "transcript" : chatName;
+        base = base.replaceAll("[^A-Za-z0-9._-]", "_");
+        return base + "_" + LocalDateTime.now().format(Globals.FILENAME_TIMESTAMP_FORMAT) + ".md";
     }
 
     private void openRenameDialog(String sessionId, String currentName) {
