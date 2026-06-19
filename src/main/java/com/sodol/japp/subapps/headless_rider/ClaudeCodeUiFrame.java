@@ -155,6 +155,8 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
     private String propertiesInfo;
     private volatile String bridgeSessionId;
     private Thread bridgeWaiter;
+    // Daemon worker that performs the off-UI-thread session open (I/O + process spawn).
+    private Thread sessionOpenWorker;
 
     public ClaudeCodeUiFrame(Subapp owner) {
         super(owner);
@@ -212,40 +214,121 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
 
         Path wd = workingDirectory != null ? Path.of(workingDirectory) : getApp().getWorkingDirectory();
         ccCwd = wd;
-        Path chatsDir = ((HeadlessRiderSubapp) getOwnerSubapp()).getChatsDir();
 
-        // Resume iff the session file already exists (it is created together with the
-        // first launch, so its presence on a later open means we launched before).
-        Path resolved = resolveSessionFile(chatsDir, frameUuid);
-        boolean resume;
-        if (resolved != null && Files.exists(resolved)) {
-            sessionFile = resolved;
-            resume = true;
-            restoreFromHeader();
-        } else {
-            sessionFile = createSessionFile(chatsDir);
-            resume = false;
-        }
+        // The frame appears instantly with this placeholder. All the slow session-open work
+        // — the HR-data-dir reads/writes and the ConPTY/CreateProcessW spawn — runs off the
+        // SWT UI thread in startSessionOpen(), so the whole app stays responsive while a
+        // session comes up. Previously this method did everything inline on the UI thread,
+        // which froze the app for tens of seconds when the data dir was slow.
+        Composite loading = new Composite(this, SWT.NONE);
+        loading.setLayout(new GridLayout(1, false));
+        loading.setLayoutData(new GridData(SWT.FILL, SWT.FILL, true, true));
+        Label loadingLabel = new Label(loading, SWT.NONE);
+        loadingLabel.setText("Starting session...");
+        layout(true, true);
 
-        // MCP config — same scheme as HeadlessRiderFrame ({uuid}_mcp.json + {uuid}_cli_mcp.json).
-        mcpConfigFile = mcpConfigPathFromSession(sessionFile);
-        mcpConfig = SessionMcpConfig.load(mcpConfigFile);
+        startSessionOpen(wd, loading);
+    }
 
-        if (defaultMcpDirsToSeed != null && !defaultMcpDirsToSeed.isEmpty() && mcpConfig.getDirs().isEmpty()) {
-            mcpConfig.getDirs().addAll(defaultMcpDirsToSeed);
-            mcpConfig.save(mcpConfigFile);
-        }
+    /**
+     * Off-UI-thread session open: every blocking step (the HR-data-dir reads/writes and the
+     * {@code CreateProcessW} spawn) runs on a daemon worker; the UI thread is touched only to
+     * build the widget tree (cheap, ~160 ms). The launch command is resolved first, then we
+     * hop to the UI thread to build widgets, then back off-thread to spawn the process.
+     */
+    private void startSessionOpen(Path wd, Composite loading) {
+        final Path chatsDir = ((HeadlessRiderSubapp) getOwnerSubapp()).getChatsDir();
+        sessionOpenWorker = new Thread(() -> {
+            try {
+                // ---- blocking I/O, off the UI thread ----
+                // Resume iff the session file already exists (it is created together with the
+                // first launch, so its presence on a later open means we launched before).
+                long tHeader = System.currentTimeMillis();
+                Path resolved = resolveSessionFile(chatsDir, frameUuid);
+                final boolean resume;
+                if (resolved != null && Files.exists(resolved)) {
+                    sessionFile = resolved;
+                    resume = true;
+                    restoreFromHeader();
+                } else {
+                    sessionFile = createSessionFile(chatsDir);
+                    resume = false;
+                }
+                log.debug("CC UI #{} header restore took {} ms", displayNumber,
+                        System.currentTimeMillis() - tHeader);
 
-        String wdStr = wd.toString();
-        if (!mcpConfig.getDirs().contains(wdStr)) {
-            mcpConfig.getDirs().add(0, wdStr);
-            mcpConfig.save(mcpConfigFile);
-        }
+                // MCP config — same scheme as HeadlessRiderFrame ({uuid}_mcp.json + {uuid}_cli_mcp.json).
+                long tMcp = System.currentTimeMillis();
+                mcpConfigFile = mcpConfigPathFromSession(sessionFile);
+                mcpConfig = SessionMcpConfig.load(mcpConfigFile);
 
-        HeadlessRiderSubapp hrSubapp = (HeadlessRiderSubapp) getOwnerSubapp();
-        hrSubapp.createSessionContext(frameUuid, wdStr, mcpConfig.getDirs());
-        mcpCliConfigFile = writeMcpCliConfig(sessionFile, hrSubapp.getMcpPort(), frameUuid);
+                if (defaultMcpDirsToSeed != null && !defaultMcpDirsToSeed.isEmpty() && mcpConfig.getDirs().isEmpty()) {
+                    mcpConfig.getDirs().addAll(defaultMcpDirsToSeed);
+                    mcpConfig.save(mcpConfigFile);
+                }
 
+                final String wdStr = wd.toString();
+                if (!mcpConfig.getDirs().contains(wdStr)) {
+                    mcpConfig.getDirs().add(0, wdStr);
+                    mcpConfig.save(mcpConfigFile);
+                }
+
+                HeadlessRiderSubapp hrSubapp = (HeadlessRiderSubapp) getOwnerSubapp();
+                hrSubapp.createSessionContext(frameUuid, wdStr, mcpConfig.getDirs());
+                mcpCliConfigFile = writeMcpCliConfig(sessionFile, hrSubapp.getMcpPort(), frameUuid);
+                log.debug("CC UI #{} mcp-config I/O took {} ms", displayNumber,
+                        System.currentTimeMillis() - tMcp);
+
+                long tCmd = System.currentTimeMillis();
+                final String command = buildCommand(resume);
+                log.debug("CC UI #{} buildCommand took {} ms", displayNumber,
+                        System.currentTimeMillis() - tCmd);
+                log.info("CC UI #{} launch: {}", displayNumber, command);
+
+                // ---- build the widget tree on the UI thread (cheap) ----
+                org.eclipse.swt.widgets.Display display = getDisplay();
+                if (display == null || display.isDisposed()) return;
+                display.syncExec(() -> {
+                    if (isDisposed()) return;
+                    loading.dispose();
+                    buildSessionUi(command, resume, wd, wdStr);
+                    layout(true, true);
+                });
+
+                // ---- spawn the process off the UI thread (CreateProcessW ~2 s) ----
+                if (isDisposed() || terminal == null || terminal.isDisposed()) return;
+                long tStart = System.currentTimeMillis();
+                log.info("CC UI #{} executing: {}", displayNumber, command);
+                terminal.start();
+                log.debug("CC UI #{} terminal.start took {} ms", displayNumber,
+                        System.currentTimeMillis() - tStart);
+
+                // Record that this session's Claude id has been launched. Keeps the file at
+                // >1 line so HeadlessRiderFrame (which resumes only when the file has more than
+                // a header) will --resume this same session if opened with the HR runner.
+                if (!resume) {
+                    appendLaunchMarker();
+                }
+
+                // Wait (off the UI thread) for Claude Code to write its transcript + bridge-session line.
+                if (!isDisposed()) {
+                    startBridgeWaiter();
+                }
+            } catch (Throwable e) {
+                log.error("CC UI #{} session open failed", displayNumber, e);
+            }
+        }, "cc-ui-open-" + displayNumber);
+        sessionOpenWorker.setDaemon(true);
+        sessionOpenWorker.start();
+    }
+
+    /**
+     * Build the session's widget tree (UI thread). The data-dependent fields (header values,
+     * mcpConfig dirs) and the launch {@code command} have already been resolved off-thread by
+     * {@link #startSessionOpen}; this method only creates/wires SWT widgets and does not block.
+     * The terminal control is created here but started later (off-thread) by the worker.
+     */
+    private void buildSessionUi(String command, boolean resume, Path wd, String wdStr) {
         // Toolbar — read-only labels (interactive flags are fixed at launch).
         Composite toolbar = new Composite(this, SWT.BORDER);
         toolbar.setLayout(new GridLayout(4, false));
@@ -274,8 +357,7 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
 
         CTabItem termTab = new CTabItem(tabFolder, SWT.NONE);
         termTab.setText("Terminal");
-        String command = buildCommand(resume);
-        log.info("CC UI #{} launch: {}", displayNumber, command);
+        // `command` and the launch flags were resolved off-thread in startSessionOpen().
         java.util.Map<String, String> envOverride = ((HeadlessRiderSubapp) getOwnerSubapp()).claudeEnvOverride();
         terminal = new TerminalControl(tabFolder, getApp(), command, wd, envOverride);
         terminal.setOnOutput(this::onTerminalOutput);
@@ -521,21 +603,9 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
         populateDirList();
         tabFolder.setSelection(0);
 
-        // Start the command once the control is laid out. Log the exact command
-        // line here — this is the string handed to the ConPTY/CreateProcessW spawn.
-        log.info("CC UI #{} executing: {}", displayNumber, command);
-        terminal.start();
-
-        // Record that this session's Claude id has been launched. Keeps the file at
-        // >1 line so HeadlessRiderFrame (which resumes only when the file has more than
-        // a header) will --resume this same session if opened with the HR runner.
-        if (!resume) {
-            appendLaunchMarker();
-        }
-
-        // Wait (off the UI thread) for Claude Code to write its transcript + bridge-session
-        // line, then surface the bridge id and open the claude.ai web-session frame.
-        startBridgeWaiter();
+        // The header (chatName/workingDirectory) was restored off-thread after the framework
+        // first routed this frame and read getTitle(), so refresh the tab title now.
+        updateTabText();
     }
 
     private void appendLaunchMarker() {
@@ -1373,6 +1443,9 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
         log.debug("CC UI frame #{} close requested", displayNumber);
         transcriptPolling = false; // stop the tail timer
         stopBackupTimer();         // stop the input-draft pickup timer
+        if (sessionOpenWorker != null) {
+            sessionOpenWorker.interrupt(); // best-effort cancel of an in-flight open
+        }
         if (bridgeWaiter != null) {
             bridgeWaiter.interrupt();
         }
