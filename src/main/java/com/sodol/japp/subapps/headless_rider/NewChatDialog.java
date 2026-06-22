@@ -4,8 +4,12 @@ import org.eclipse.swt.SWT;
 import org.eclipse.swt.layout.GridData;
 import org.eclipse.swt.layout.GridLayout;
 import org.eclipse.swt.widgets.*;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
+import java.lang.invoke.MethodHandles;
 import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
@@ -16,6 +20,8 @@ import java.util.function.BooleanSupplier;
  * (on the Tools tab) the allowed Claude Code built-in tools for the session.
  */
 public class NewChatDialog {
+
+    private static final Logger log = LoggerFactory.getLogger(MethodHandles.lookup().lookupClass());
 
     private final Shell parentShell;
     private final Path defaultDirectory;
@@ -275,6 +281,16 @@ public class NewChatDialog {
         buttonBar.setLayoutData(new GridData(SWT.RIGHT, SWT.CENTER, true, false));
         buttonBar.setLayout(new GridLayout(3, true));
 
+        // Shows a modal error dialog for a rejected New Chat field. A blocked user action
+        // with no feedback reads as a dead button, so every rejection both logs at ERROR
+        // and surfaces here.
+        java.util.function.Consumer<String> showError = msg -> {
+            MessageBox mb = new MessageBox(shell, SWT.ICON_ERROR | SWT.OK);
+            mb.setText("New Chat");
+            mb.setMessage(msg);
+            mb.open();
+        };
+
         // Shared validation + field capture; returns false (and focuses the offending
         // field) when invalid. Each kind button differs only in the SessionKind it sets.
         BooleanSupplier capture = () -> {
@@ -282,14 +298,33 @@ public class NewChatDialog {
             String d = dirText.getText().trim();
 
             if (n.isEmpty()) {
+                log.error("New Chat rejected: name is empty");
                 tabFolder.setSelection(0);
                 nameText.setFocus();
+                showError.accept("Please enter a chat name.");
                 return false;
             }
 
-            if (d.isEmpty() || !Files.isDirectory(Path.of(d))) {
+            // Guard the parse: a malformed path string throws InvalidPathException, which
+            // previously escaped this listener to SWT's handler (stderr, not the log) and
+            // left the dialog silently open. Now it is a logged, handled rejection.
+            Path dirPath;
+            try {
+                dirPath = Path.of(d);
+            } catch (InvalidPathException ex) {
+                log.error("New Chat rejected: malformed directory path '{}' ({})", d, ex.getMessage());
                 tabFolder.setSelection(0);
                 dirText.setFocus();
+                showError.accept("The directory path is not valid:\n" + d + "\n\n" + ex.getMessage());
+                return false;
+            }
+
+            if (d.isEmpty() || !Files.isDirectory(dirPath)) {
+                log.error("New Chat rejected: directory does not exist or is not a folder: '{}' (exists={}, isDir={})",
+                        d, Files.exists(dirPath), Files.isDirectory(dirPath));
+                tabFolder.setSelection(0);
+                dirText.setFocus();
+                showError.accept("The working directory does not exist or is not a folder:\n" + d);
                 return false;
             }
 
