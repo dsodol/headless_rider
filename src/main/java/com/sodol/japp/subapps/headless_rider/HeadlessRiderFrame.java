@@ -146,6 +146,18 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
                     t.textContent = '\\u25b6 ';
                 }
             }
+            function collapseAll() {
+                var hs = document.querySelectorAll('.msg:not(.msg-user) > .msg-header');
+                for (var i = 0; i < hs.length; i++) {
+                    if (hs[i].nextElementSibling.style.display !== 'none') _toggleMsg(hs[i]);
+                }
+            }
+            function expandAll() {
+                var hs = document.querySelectorAll('.msg-header');
+                for (var i = 0; i < hs.length; i++) {
+                    if (hs[i].nextElementSibling.style.display === 'none') _toggleMsg(hs[i]);
+                }
+            }
             function _mkMsg(role, roleClass, collapsed, meta) {
                 var d = document.createElement('div');
                 d.className = 'msg msg-' + roleClass.replace('role-', '');

@@ -377,7 +377,7 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
         transcriptPanel.setLayout(transcriptLayout);
 
         Composite transcriptBar = new Composite(transcriptPanel, SWT.NONE);
-        transcriptBar.setLayout(new GridLayout(2, false));
+        transcriptBar.setLayout(new GridLayout(4, false));
         transcriptBar.setLayoutData(new GridData(SWT.LEFT, SWT.TOP, true, false));
         Button reloadButton = new Button(transcriptBar, SWT.PUSH);
         reloadButton.setText("Reload");
@@ -390,6 +390,12 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
             saveCfg(); // persist the toggle via the frame's @DS_ORM suffix
             reloadTranscript(); // filter change rebuilds: it alters which historical lines show
         });
+        Button collapseAllButton = new Button(transcriptBar, SWT.PUSH);
+        collapseAllButton.setText("Collapse all CC messages");
+        collapseAllButton.addListener(SWT.Selection, e -> execTranscript("collapseAll()"));
+        Button expandAllButton = new Button(transcriptBar, SWT.PUSH);
+        expandAllButton.setText("Expand all");
+        expandAllButton.addListener(SWT.Selection, e -> execTranscript("expandAll()"));
 
         transcriptWebView = new DS_WebView2(transcriptPanel, SWT.NONE, null,
                 getApp().getWorkingDirectory().resolve("data_runtime/webview2_userdata"));
