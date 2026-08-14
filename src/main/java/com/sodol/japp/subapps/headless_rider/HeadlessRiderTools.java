@@ -35,10 +35,12 @@ public class HeadlessRiderTools {
         }
 
         // File tools
+        // Per-session delta baseline ledger (DevMcp has one per server; here roots differ per session)
+        FileSnapshotStore snapshots = new FileSnapshotStore();
         ctx.addTool(() -> new ListDirTool(registry, false, null), ListDirTool.schema(registry));
-        ctx.addTool(() -> new ReadFileTool(registry, null), ReadFileTool.schema());
-        ctx.addTool(() -> new WriteFileTool(registry, null), WriteFileTool.schema());
-        ctx.addTool(() -> new EditFileTool(registry, null), EditFileTool.schema());
+        ctx.addTool(() -> new ReadFileTool(registry, snapshots, null), ReadFileTool.schema());
+        ctx.addTool(() -> new WriteFileTool(registry, snapshots, null), WriteFileTool.schema());
+        ctx.addTool(() -> new EditFileTool(registry, snapshots, null), EditFileTool.schema());
         ctx.addTool(() -> new CopyFileTool(registry, null), CopyFileTool.schema());
         ctx.addTool(() -> new MoveFileTool(registry, null), MoveFileTool.schema());
         ctx.addTool(() -> new RenameFileTool(registry, null), RenameFileTool.schema());
@@ -49,6 +51,8 @@ public class HeadlessRiderTools {
         ctx.addTool(() -> new FileExistsTool(registry, null), FileExistsTool.schema());
         ctx.addTool(() -> new FileInfoTool(registry, null), FileInfoTool.schema());
         ctx.addTool(() -> new TailFileTool(registry, null), TailFileTool.schema());
+        ctx.addTool(() -> new DiffTool(registry, null), DiffTool.schema());
+        ctx.addTool(() -> new DeltaTool(registry, snapshots, null), DeltaTool.schema());
         ctx.addTool(() -> new WebgetTool(registry, null), WebgetTool.schema());
 
         // Git tools
