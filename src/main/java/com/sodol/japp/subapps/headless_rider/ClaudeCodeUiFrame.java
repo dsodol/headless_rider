@@ -27,6 +27,7 @@ import org.eclipse.swt.widgets.Button;
 import org.eclipse.swt.widgets.Combo;
 import org.eclipse.swt.widgets.Composite;
 import org.eclipse.swt.widgets.DirectoryDialog;
+import org.eclipse.swt.widgets.FileDialog;
 import org.eclipse.swt.widgets.Label;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -40,6 +41,7 @@ import java.nio.file.StandardOpenOption;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.Consumer;
 
 /**
  * A session frame that runs Claude Code <em>interactively</em> in a real terminal
@@ -92,6 +94,10 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
     // CLI mcp-config and CC is launched with --dangerously-load-development-channels so it
     // registers the channel. Stored in the header (not @DS_ORM); effective after next resume.
     private boolean channelEnabled = true;
+    // Per-session "tracked files": double-clicking an entry in the Tracked files tab inserts
+    // "re-read <path>" into the input box. Stored in the header (not @DS_ORM); pure UI state,
+    // so changes take effect immediately (nothing is read at launch).
+    private List<String> trackedFiles = new ArrayList<>();
 
     private Path sessionFile;
     private SessionMcpConfig mcpConfig;
@@ -100,6 +106,7 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
     private TerminalControl terminal;
     private volatile boolean devChannelWatchArmed; // one-shot: auto-confirm the dev-channel warning
     private org.eclipse.swt.widgets.List dirList;
+    private org.eclipse.swt.widgets.List trackedList;
     private List<String> defaultMcpDirsToSeed;
 
     // Transcript tab — read-only view mined from Claude Code's own on-disk JSONL records.
@@ -420,6 +427,67 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
             }
         });
 
+        // Tracked files — a per-session convenience list of files the user keeps asking CC to
+        // re-read. Double-click an entry to insert "re-read <path>" into the input box below;
+        // single click only selects (for Remove). Same List + button-column idiom as the MCP
+        // Directories editor in Properties.
+        CTabItem trackedTab = new CTabItem(tabFolder, SWT.NONE);
+        trackedTab.setText("Tracked files");
+        Composite trackedPanel = new Composite(tabFolder, SWT.NONE);
+        trackedTab.setControl(trackedPanel);
+        GridLayout trackedLayout = new GridLayout(2, false);
+        trackedLayout.marginWidth = 8;
+        trackedLayout.marginHeight = 8;
+        trackedPanel.setLayout(trackedLayout);
+
+        trackedList = new org.eclipse.swt.widgets.List(trackedPanel,
+                SWT.BORDER | SWT.V_SCROLL | SWT.MULTI);
+        trackedList.setLayoutData(new GridData(SWT.FILL, SWT.FILL, true, true));
+        trackedList.addListener(SWT.DefaultSelection, e -> {
+            for (String path : trackedList.getSelection()) {
+                insertReReadLine(path);
+            }
+        });
+
+        Composite trackedButtons = new Composite(trackedPanel, SWT.NONE);
+        trackedButtons.setLayout(new GridLayout(1, true));
+        trackedButtons.setLayoutData(new GridData(SWT.LEFT, SWT.TOP, false, false));
+
+        Button addTrackedButton = new Button(trackedButtons, SWT.PUSH);
+        addTrackedButton.setText("Add...");
+        addTrackedButton.setLayoutData(new GridData(SWT.FILL, SWT.TOP, true, false));
+        addTrackedButton.addListener(SWT.Selection, e -> {
+            FileDialog fd = new FileDialog(getShell(), SWT.OPEN | SWT.MULTI);
+            fd.setText("Add tracked files");
+            if (fd.open() == null) return;
+            String filterPath = fd.getFilterPath();
+            for (String name : fd.getFileNames()) {
+                String path = Path.of(filterPath, name).toString();
+                if (!trackedFiles.contains(path)) {
+                    trackedFiles.add(path);
+                    trackedList.add(path);
+                }
+            }
+            saveTrackedFiles();
+        });
+
+        Button removeTrackedButton = new Button(trackedButtons, SWT.PUSH);
+        removeTrackedButton.setText("Remove");
+        removeTrackedButton.setLayoutData(new GridData(SWT.FILL, SWT.TOP, true, false));
+        removeTrackedButton.addListener(SWT.Selection, e -> {
+            int[] selection = trackedList.getSelectionIndices();
+            if (selection.length == 0) return;
+            for (int i = selection.length - 1; i >= 0; i--) {
+                trackedFiles.remove(selection[i]);
+                trackedList.remove(selection[i]);
+            }
+            saveTrackedFiles();
+        });
+
+        for (String path : trackedFiles) {
+            trackedList.add(path);
+        }
+
         CTabItem propsTab = new CTabItem(tabFolder, SWT.NONE);
         propsTab.setText("Properties");
         Composite props = new Composite(tabFolder, SWT.NONE);
@@ -700,73 +768,54 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
     }
 
     /**
-     * Rewrite the session-file header's {@code allowedTools} field in place, preserving line 0's
-     * other fields and all subsequent marker lines. The edit takes effect on the next resume,
-     * when {@link #restoreFromHeader()} reads it back.
+     * Rewrite the session-file header (line 0) in place: parse it, apply {@code mutator},
+     * write it back, preserving line 0's other fields and all subsequent marker lines.
+     * Whether the edit is immediate or takes effect on the next resume depends on the field —
+     * launch flags are read back by {@link #restoreFromHeader()} when CC starts; pure UI
+     * state (e.g. trackedFiles) is live at once. {@code what} is a log label ("field -> value").
      */
-    private void updateHeaderAllowedTools(List<String> tools) {
+    private void updateHeader(String what, Consumer<ObjectNode> mutator) {
         if (sessionFile == null) return;
         try {
             List<String> lines = Files.readAllLines(sessionFile, StandardCharsets.UTF_8);
             if (lines.isEmpty()) return;
             ObjectNode header = (ObjectNode) mapper.readTree(lines.get(0));
-            header.set("allowedTools", mapper.valueToTree(CcBuiltinTools.sanitize(tools)));
+            mutator.accept(header);
             StringBuilder sb = new StringBuilder(mapper.writeValueAsString(header)).append('\n');
             for (int i = 1; i < lines.size(); i++) {
                 sb.append(lines.get(i)).append('\n');
             }
             Files.writeString(sessionFile, sb.toString(), StandardCharsets.UTF_8);
-            log.info("CC UI #{}: updated allowedTools in header -> {}", displayNumber, tools);
+            log.info("CC UI #{}: updated header: {}", displayNumber, what);
         } catch (Exception e) {
-            log.error("Failed to update allowedTools in header: {}", sessionFile, e);
+            log.error("Failed to update header ({}): {}", what, sessionFile, e);
         }
     }
 
+    /** Effective after next resume, when {@link #restoreFromHeader()} reads it back. */
+    private void updateHeaderAllowedTools(List<String> tools) {
+        updateHeader("allowedTools -> " + tools,
+                h -> h.set("allowedTools", mapper.valueToTree(CcBuiltinTools.sanitize(tools))));
+    }
+
+    /** Persist the tracked-files list (Tracked files tab). Pure UI state — effective at once. */
+    private void saveTrackedFiles() {
+        updateHeader("trackedFiles -> " + trackedFiles.size() + " file(s)",
+                h -> h.set("trackedFiles", mapper.valueToTree(trackedFiles)));
+    }
+
     /**
-     * Rewrite the session-file header's {@code channelEnabled} flag in place, preserving line 0's
-     * other fields and any subsequent lines. Takes effect on the next resume: the channel's
-     * mcp-config entry and the {@code --dangerously-load-development-channels} launch flag are
-     * built when CC starts, so a running session must be reopened to pick up the change.
+     * Takes effect on the next resume: the channel's mcp-config entry and the
+     * {@code --dangerously-load-development-channels} launch flag are built when CC starts,
+     * so a running session must be reopened to pick up the change.
      */
     private void updateHeaderChannelEnabled(boolean enabled) {
-        if (sessionFile == null) return;
-        try {
-            List<String> lines = Files.readAllLines(sessionFile, StandardCharsets.UTF_8);
-            if (lines.isEmpty()) return;
-            ObjectNode header = (ObjectNode) mapper.readTree(lines.get(0));
-            header.put("channelEnabled", enabled);
-            StringBuilder sb = new StringBuilder(mapper.writeValueAsString(header)).append('\n');
-            for (int i = 1; i < lines.size(); i++) {
-                sb.append(lines.get(i)).append('\n');
-            }
-            Files.writeString(sessionFile, sb.toString(), StandardCharsets.UTF_8);
-            log.info("CC UI #{}: updated channelEnabled in header -> {}", displayNumber, enabled);
-        } catch (Exception e) {
-            log.error("Failed to update channelEnabled in header: {}", sessionFile, e);
-        }
+        updateHeader("channelEnabled -> " + enabled, h -> h.put("channelEnabled", enabled));
     }
 
-    /**
-     * Rewrite the session-file header's {@code model} field in place, preserving line 0's
-     * other fields and any subsequent lines. Takes effect on the next resume, when
-     * {@link #restoreFromHeader()} reads it back into the launch command.
-     */
+    /** Effective after next resume, when {@link #restoreFromHeader()} builds the launch command. */
     private void updateHeaderModel(String model) {
-        if (sessionFile == null) return;
-        try {
-            List<String> lines = Files.readAllLines(sessionFile, StandardCharsets.UTF_8);
-            if (lines.isEmpty()) return;
-            ObjectNode header = (ObjectNode) mapper.readTree(lines.get(0));
-            header.put("model", model);
-            StringBuilder sb = new StringBuilder(mapper.writeValueAsString(header)).append('\n');
-            for (int i = 1; i < lines.size(); i++) {
-                sb.append(lines.get(i)).append('\n');
-            }
-            Files.writeString(sessionFile, sb.toString(), StandardCharsets.UTF_8);
-            log.info("CC UI #{}: updated model in header -> {}", displayNumber, model);
-        } catch (Exception e) {
-            log.error("Failed to update model in header: {}", sessionFile, e);
-        }
+        updateHeader("model -> " + model, h -> h.put("model", model));
     }
 
     // =========================================================================
@@ -946,6 +995,7 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
             header.put("systemPromptMode", promptMode.name());
             header.set("allowedTools", mapper.valueToTree(CcBuiltinTools.sanitize(allowedTools)));
             header.put("channelEnabled", channelEnabled);
+            header.set("trackedFiles", mapper.valueToTree(trackedFiles));
             Files.writeString(file, mapper.writeValueAsString(header) + "\n", StandardCharsets.UTF_8);
             log.info("Created CC UI session file: {}", file);
             return file;
@@ -985,6 +1035,12 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
                 List<String> tools = new ArrayList<>();
                 for (JsonNode t : toolsNode) tools.add(t.asText());
                 allowedTools = CcBuiltinTools.sanitize(tools);
+            }
+            JsonNode trackedNode = h.path("trackedFiles");
+            if (trackedNode.isArray()) {
+                List<String> tracked = new ArrayList<>();
+                for (JsonNode t : trackedNode) tracked.add(t.asText());
+                trackedFiles = tracked;
             }
         } catch (Exception e) {
             log.error("Failed to read CC UI session header: {}", sessionFile, e);
@@ -1400,6 +1456,18 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
             return;
         }
         inputArea.insertAtCaret(text);
+    }
+
+    /**
+     * Insert {@code re-read <path>} into the input box as its own line: if the caret sits
+     * mid-line, break first so the directive never fuses with already-typed text.
+     */
+    private void insertReReadLine(String path) {
+        if (inputArea == null || inputArea.isDisposed()) return;
+        org.eclipse.swt.widgets.Text text = inputArea.getInputText();
+        int caret = text.getCaretPosition();
+        boolean atLineStart = caret == 0 || text.getText().charAt(caret - 1) == '\n';
+        inputArea.insertAtCaret((atLineStart ? "" : "\n") + "re-read " + path + "\n");
     }
 
     /** Same blurb picker as HeadlessRiderFrame, against the shared blurb store. */
