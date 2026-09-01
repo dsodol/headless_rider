@@ -443,11 +443,7 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
         trackedList = new org.eclipse.swt.widgets.List(trackedPanel,
                 SWT.BORDER | SWT.V_SCROLL | SWT.MULTI);
         trackedList.setLayoutData(new GridData(SWT.FILL, SWT.FILL, true, true));
-        trackedList.addListener(SWT.DefaultSelection, e -> {
-            for (String path : trackedList.getSelection()) {
-                insertReReadLine(path);
-            }
-        });
+        trackedList.addListener(SWT.DefaultSelection, e -> insertReReadForSelection());
 
         Composite trackedButtons = new Composite(trackedPanel, SWT.NONE);
         trackedButtons.setLayout(new GridLayout(1, true));
@@ -465,9 +461,9 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
                 String path = Path.of(filterPath, name).toString();
                 if (!trackedFiles.contains(path)) {
                     trackedFiles.add(path);
-                    trackedList.add(path);
                 }
             }
+            refreshTrackedList();
             saveTrackedFiles();
         });
 
@@ -484,9 +480,12 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
             saveTrackedFiles();
         });
 
-        for (String path : trackedFiles) {
-            trackedList.add(path);
-        }
+        Button reReadTrackedButton = new Button(trackedButtons, SWT.PUSH);
+        reReadTrackedButton.setText("Re-read selected");
+        reReadTrackedButton.setLayoutData(new GridData(SWT.FILL, SWT.TOP, true, false));
+        reReadTrackedButton.addListener(SWT.Selection, e -> insertReReadForSelection());
+
+        refreshTrackedList();
 
         CTabItem propsTab = new CTabItem(tabFolder, SWT.NONE);
         propsTab.setText("Properties");
@@ -798,6 +797,53 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
                 h -> h.set("allowedTools", mapper.valueToTree(CcBuiltinTools.sanitize(tools))));
     }
 
+    /**
+     * Sort the tracked files by path and mirror them into the list widget. The model is what gets
+     * sorted, never the widget alone: Remove works by selection index against both, so the two must
+     * stay in the same order.
+     */
+    private void refreshTrackedList() {
+        trackedFiles.sort(ClaudeCodeUiFrame::comparePaths);
+        if (trackedList == null || trackedList.isDisposed()) return;
+        trackedList.removeAll();
+        for (String path : trackedFiles) {
+            trackedList.add(path);
+        }
+    }
+
+    /**
+     * Order two paths segment by segment rather than as flat strings. Comparing whole strings lets
+     * the separator compete with ordinary characters — 0x5C sits above '-' (0x2D), so "proj-old"
+     * would sort ahead of "proj". Comparing segments also keeps a directory's own files together,
+     * ahead of anything in its subdirectories. Case-insensitive, these being Windows paths.
+     */
+    private static int comparePaths(String a, String b) {
+        Path pa;
+        Path pb;
+        try {
+            pa = Path.of(a);
+            pb = Path.of(b);
+        } catch (Exception e) {
+            return a.compareToIgnoreCase(b);  // unparseable entry from a hand-edited header
+        }
+
+        String rootA = pa.getRoot() == null ? "" : pa.getRoot().toString();
+        String rootB = pb.getRoot() == null ? "" : pb.getRoot().toString();
+        int c = rootA.compareToIgnoreCase(rootB);
+        if (c != 0) return c;
+
+        int countA = pa.getNameCount();
+        int countB = pb.getNameCount();
+        for (int i = 0; i < Math.min(countA, countB); i++) {
+            boolean fileA = i == countA - 1;
+            boolean fileB = i == countB - 1;
+            if (fileA != fileB) return fileA ? -1 : 1;  // this directory's files before its subdirs
+            c = pa.getName(i).toString().compareToIgnoreCase(pb.getName(i).toString());
+            if (c != 0) return c;
+        }
+        return Integer.compare(countA, countB);
+    }
+
     /** Persist the tracked-files list (Tracked files tab). Pure UI state — effective at once. */
     private void saveTrackedFiles() {
         updateHeader("trackedFiles -> " + trackedFiles.size() + " file(s)",
@@ -1040,6 +1086,7 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
             if (trackedNode.isArray()) {
                 List<String> tracked = new ArrayList<>();
                 for (JsonNode t : trackedNode) tracked.add(t.asText());
+                tracked.sort(ClaudeCodeUiFrame::comparePaths);
                 trackedFiles = tracked;
             }
         } catch (Exception e) {
@@ -1456,6 +1503,13 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
             return;
         }
         inputArea.insertAtCaret(text);
+    }
+
+    /** Insert a re-read line for every selected tracked file. Shared by double-click and the button. */
+    private void insertReReadForSelection() {
+        for (String path : trackedList.getSelection()) {
+            insertReReadLine(path);
+        }
     }
 
     /**
