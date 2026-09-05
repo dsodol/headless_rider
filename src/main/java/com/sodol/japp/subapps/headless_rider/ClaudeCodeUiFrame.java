@@ -14,6 +14,7 @@ import com.sodol.japp.core.swt.DS_SashForm;
 import com.sodol.japp.shared.Blurb;
 import com.sodol.japp.shared.BlurbDialog;
 import com.sodol.japp.shared.BlurbStore;
+import com.sodol.japp.shared.PathOrder;
 import com.sodol.japp.subapps.claude.ClaudeSubapp;
 import com.sodol.japp.subapps.default_subapp.snippets.SnippetsFrame;
 import com.sodol.japp.subapps.terminal.TerminalControl;
@@ -803,45 +804,12 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
      * stay in the same order.
      */
     private void refreshTrackedList() {
-        trackedFiles.sort(ClaudeCodeUiFrame::comparePaths);
+        trackedFiles.sort(PathOrder::comparePaths);
         if (trackedList == null || trackedList.isDisposed()) return;
         trackedList.removeAll();
         for (String path : trackedFiles) {
             trackedList.add(path);
         }
-    }
-
-    /**
-     * Order two paths segment by segment rather than as flat strings. Comparing whole strings lets
-     * the separator compete with ordinary characters — 0x5C sits above '-' (0x2D), so "proj-old"
-     * would sort ahead of "proj". Comparing segments also keeps a directory's own files together,
-     * ahead of anything in its subdirectories. Case-insensitive, these being Windows paths.
-     */
-    private static int comparePaths(String a, String b) {
-        Path pa;
-        Path pb;
-        try {
-            pa = Path.of(a);
-            pb = Path.of(b);
-        } catch (Exception e) {
-            return a.compareToIgnoreCase(b);  // unparseable entry from a hand-edited header
-        }
-
-        String rootA = pa.getRoot() == null ? "" : pa.getRoot().toString();
-        String rootB = pb.getRoot() == null ? "" : pb.getRoot().toString();
-        int c = rootA.compareToIgnoreCase(rootB);
-        if (c != 0) return c;
-
-        int countA = pa.getNameCount();
-        int countB = pb.getNameCount();
-        for (int i = 0; i < Math.min(countA, countB); i++) {
-            boolean fileA = i == countA - 1;
-            boolean fileB = i == countB - 1;
-            if (fileA != fileB) return fileA ? -1 : 1;  // this directory's files before its subdirs
-            c = pa.getName(i).toString().compareToIgnoreCase(pb.getName(i).toString());
-            if (c != 0) return c;
-        }
-        return Integer.compare(countA, countB);
     }
 
     /** Persist the tracked-files list (Tracked files tab). Pure UI state — effective at once. */
@@ -1086,7 +1054,7 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
             if (trackedNode.isArray()) {
                 List<String> tracked = new ArrayList<>();
                 for (JsonNode t : trackedNode) tracked.add(t.asText());
-                tracked.sort(ClaudeCodeUiFrame::comparePaths);
+                tracked.sort(PathOrder::comparePaths);
                 trackedFiles = tracked;
             }
         } catch (Exception e) {
