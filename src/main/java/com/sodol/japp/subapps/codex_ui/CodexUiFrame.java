@@ -145,10 +145,15 @@ public class CodexUiFrame extends ContentFrame implements DS_SingleRowCfg {
     private static final long THINKING_TICK_MS = 500;
 
     // Submit timing: after writing the body, wait until terminal output has been quiet for
-    // SUBMIT_QUIET_MS before sending the lone CR (see sendInputToTerminal).
-    private static final long SUBMIT_QUIET_MS = 80;
+    // SUBMIT_QUIET_MS, and never less than SUBMIT_MIN_DELAY_MS after the write, before
+    // sending the lone CR (see sendInputToTerminal). The Codex TUI has paste-burst
+    // detection: an Enter arriving within ~120 ms of fast input is inserted as a newline
+    // instead of submitting, so the CR must stay clear of that window.
+    private static final long SUBMIT_QUIET_MS = 250;
+    private static final long SUBMIT_MIN_DELAY_MS = 300;
     private static final int SUBMIT_POLL_MS = 20;
-    private static final long SUBMIT_MAX_WAIT_MS = 1500;
+    private static final long SUBMIT_MAX_WAIT_MS = 2500;
+    private long submitBodyWrittenMs;
 
     // Properties launch summary.
     private org.eclipse.swt.widgets.Text infoText;
@@ -773,6 +778,9 @@ public class CodexUiFrame extends ContentFrame implements DS_SingleRowCfg {
         }
         String mcpUrl = "http://localhost:" + subapp().getMcpPort() + "/" + frameUuid + "/mcp";
         cmd.append(" -c ").append(q("mcp_servers.hr-mcp.url=\"" + mcpUrl + "\""));
+        // hr-mcp is this app's own server: pre-approve every tool call on it so the TUI never
+        // stops to ask (per-server key; the -a policy still governs Codex's own commands).
+        cmd.append(" -c ").append(q("mcp_servers.hr-mcp.default_tools_approval_mode=\"approve\""));
 
         // Initial prompt as the positional arg — only on first launch, so reopening
         // (resume) doesn't re-send it.
@@ -991,14 +999,20 @@ public class CodexUiFrame extends ContentFrame implements DS_SingleRowCfg {
         } else {
             engine.write(body);
         }
-        scheduleSubmitCr(System.currentTimeMillis() + SUBMIT_MAX_WAIT_MS);
+        submitBodyWrittenMs = System.currentTimeMillis();
+        scheduleSubmitCr(submitBodyWrittenMs + SUBMIT_MAX_WAIT_MS);
     }
 
-    /** Write the lone CR once terminal output has settled (body ingested) or the deadline passes. */
+    /**
+     * Write the lone CR once terminal output has settled (body ingested) and the minimum
+     * delay since the body write has passed, or the deadline passes. The floor guards the
+     * paste-burst window even when the echo is instant.
+     */
     private void scheduleSubmitCr(long deadline) {
         if (terminal == null || terminal.isDisposed() || !terminal.isRunning()) return;
         long now = System.currentTimeMillis();
-        if (now - lastOutputMs >= SUBMIT_QUIET_MS || now >= deadline) {
+        boolean pastFloor = now - submitBodyWrittenMs >= SUBMIT_MIN_DELAY_MS;
+        if ((pastFloor && now - lastOutputMs >= SUBMIT_QUIET_MS) || now >= deadline) {
             terminal.getEngine().write("\r");
             return;
         }

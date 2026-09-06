@@ -387,7 +387,8 @@ public final class CodexTranscriptReader {
                 String ns = p.path("namespace").asText("");
                 String name = p.path("name").asText("");
                 String label = ns.isEmpty() ? name : ns + "." + name;
-                out.add(new Entry(Kind.TOOL_USE, p.path("arguments").asText(""), label,
+                String args = p.path("arguments").asText("");
+                out.add(new Entry(Kind.TOOL_USE, args, label + pathSuffixFromArgs(args),
                         p.path("call_id").asText(""), false));
             }
             case "function_call_output" -> {
@@ -395,8 +396,14 @@ public final class CodexTranscriptReader {
                 out.add(new Entry(Kind.TOOL_RESULT, output, null, p.path("call_id").asText(""),
                         looksLikeFailure(output)));
             }
-            case "custom_tool_call" -> out.add(new Entry(Kind.TOOL_USE,
-                    p.path("input").asText(""), p.path("name").asText(""), p.path("call_id").asText(""), false));
+            case "custom_tool_call" -> {
+                String name = p.path("name").asText("");
+                String input = p.path("input").asText("");
+                // code-mode: `exec` runs JS that calls tools.mcp__hr_mcp__<tool>({path:...}).
+                // Surface the files touched in the label so they show without expanding the body.
+                String label = "exec".equals(name) ? name + summarizeExecFiles(input) : name;
+                out.add(new Entry(Kind.TOOL_USE, input, label, p.path("call_id").asText(""), false));
+            }
             case "custom_tool_call_output" -> out.add(new Entry(Kind.TOOL_RESULT,
                     p.path("output").asText(""), null, p.path("call_id").asText(""), false));
             case "local_shell_call" -> out.add(new Entry(Kind.TOOL_USE,
@@ -490,6 +497,93 @@ public final class CodexTranscriptReader {
     private static String snippet(JsonNode node) {
         String raw = node.toString();
         return raw.length() > 500 ? raw.substring(0, 500) + "..." : raw;
+    }
+
+    // =========================================================================
+    // File extraction (surface exec / tool paths in the label, no expand needed)
+    // =========================================================================
+
+    // Tool names whose file argument is a read vs a write, keyed by the bare name (after the
+    // last "__"). Mirrors HeadlessRiderTools' file tool set. Unknown tools with a path show "?".
+    private static final Set<String> READ_TOOLS = Set.of(
+            "read_file", "tail_file", "grep", "glob", "list_dir", "file_info", "file_exists",
+            "diff", "delta");
+    private static final Set<String> WRITE_TOOLS = Set.of(
+            "write_file", "edit", "create_dir", "delete_file", "move_file", "copy_file",
+            "rename_file", "webget");
+
+    // A tool call inside the exec JS: `...read_file({ path: "..." ...})`. The identifier just
+    // before "({" carries the full name (e.g. mcp__hr_mcp__read_file); path is its first field.
+    private static final java.util.regex.Pattern EXEC_TOOL_CALL =
+            java.util.regex.Pattern.compile("([A-Za-z0-9_]+)\\s*\\(\\s*\\{[^{}]*?path\\s*:\\s*\"([^\"]+)\"");
+    private static final int MAX_FILES_IN_LABEL = 6;
+
+    /**
+     * Scan an exec JS body for {@code tools.*__<tool>({path:"..."})} calls and summarise the
+     * files as " — R: a, b | W: c" (leaf names; reads and writes grouped, capped). Returns ""
+     * when no file-bearing tool call is found (e.g. a pure computation).
+     */
+    private static String summarizeExecFiles(String js) {
+        if (js == null || js.isEmpty()) return "";
+        java.util.LinkedHashSet<String> reads = new java.util.LinkedHashSet<>();
+        java.util.LinkedHashSet<String> writes = new java.util.LinkedHashSet<>();
+        java.util.LinkedHashSet<String> other = new java.util.LinkedHashSet<>();
+        var m = EXEC_TOOL_CALL.matcher(js);
+        while (m.find()) {
+            String tool = shortTool(m.group(1));
+            String leaf = leaf(m.group(2));
+            if (WRITE_TOOLS.contains(tool)) writes.add(leaf);
+            else if (READ_TOOLS.contains(tool)) reads.add(leaf);
+            else other.add(leaf);
+        }
+        return formatFileGroups(reads, writes, other);
+    }
+
+    /** Append a file leaf to a normal tool_use label when its arguments carry a path. */
+    private static String pathSuffixFromArgs(String argsJson) {
+        if (argsJson == null || argsJson.isBlank()) return "";
+        try {
+            JsonNode a = mapper.readTree(argsJson);
+            String path = a.path("path").asText("");
+            if (path.isEmpty()) path = a.path("file").asText("");
+            if (!path.isEmpty()) return " " + leaf(path);
+        } catch (Exception ignored) {
+            // arguments may be a partial/streamed fragment; no suffix then.
+        }
+        return "";
+    }
+
+    private static String shortTool(String ident) {
+        int i = ident.lastIndexOf("__");
+        return i >= 0 ? ident.substring(i + 2) : ident;
+    }
+
+    /** Last path segment (file name), for either separator; falls back to the whole string. */
+    private static String leaf(String path) {
+        if (path == null || path.isEmpty()) return path;
+        int i = Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\'));
+        return i >= 0 && i < path.length() - 1 ? path.substring(i + 1) : path;
+    }
+
+    private static String formatFileGroups(Set<String> reads, Set<String> writes, Set<String> other) {
+        StringBuilder sb = new StringBuilder();
+        appendGroup(sb, "R", reads);
+        appendGroup(sb, "W", writes);
+        appendGroup(sb, "?", other);
+        return sb.isEmpty() ? "" : " —" + sb;
+    }
+
+    private static void appendGroup(StringBuilder sb, String tag, Set<String> files) {
+        if (files.isEmpty()) return;
+        if (!sb.isEmpty()) sb.append(" |");
+        sb.append(' ').append(tag).append(": ");
+        int n = 0;
+        for (String f : files) {
+            if (n == MAX_FILES_IN_LABEL) { sb.append(", …"); break; }
+            if (n > 0) sb.append(", ");
+            sb.append(f);
+            n++;
+        }
     }
 
     private static String fmtDuration(long ms) {
