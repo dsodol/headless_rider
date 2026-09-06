@@ -45,14 +45,14 @@ import java.util.List;
  * <p>Stateless: all methods are static and take their inputs explicitly. The read cursor
  * (byte offset) lives with the caller, not here.</p>
  */
-final class CcTranscriptReader {
+public final class CcTranscriptReader {
     private static final Logger log = LoggerFactory.getLogger(MethodHandles.lookup().lookupClass());
     private static final ObjectMapper mapper = new ObjectMapper();
 
     private CcTranscriptReader() {}
 
     /** One displayable line of the transcript. Fields used depend on {@code kind}. */
-    enum Kind { USER, ASSISTANT, THINKING, TOOL_USE, TOOL_RESULT, SUMMARY, SYSTEM, CHANNEL }
+    public enum Kind { USER, ASSISTANT, THINKING, TOOL_USE, TOOL_RESULT, SUMMARY, SYSTEM, CHANNEL }
 
     /**
      * @param kind     which renderer to use
@@ -62,19 +62,19 @@ final class CcTranscriptReader {
      * @param isError  TOOL_RESULT only
      * @param meta     footer metadata line (date/time, and for assistants time-taken + context), or null
      */
-    record Entry(Kind kind, String text, String toolName, String toolId, boolean isError, String meta) {
+    public record Entry(Kind kind, String text, String toolName, String toolId, boolean isError, String meta) {
         /** Convenience for parsers that don't build meta; {@link #parseFrom} attaches it afterwards. */
-        Entry(Kind kind, String text, String toolName, String toolId, boolean isError) {
+        public Entry(Kind kind, String text, String toolName, String toolId, boolean isError) {
             this(kind, text, toolName, toolId, isError, null);
         }
 
-        Entry withMeta(String meta) {
+        public Entry withMeta(String meta) {
             return new Entry(kind, text, toolName, toolId, isError, meta);
         }
     }
 
     /** Result of a tail read: the new entries plus the byte offset to resume from next time. */
-    record Tail(List<Entry> entries, long nextOffset) {}
+    public record Tail(List<Entry> entries, long nextOffset) {}
 
     /** Encode an absolute cwd to Claude Code's project-folder name: non-alnum -> '-'. */
     static String encode(Path absoluteCwd) {
@@ -168,7 +168,7 @@ final class CcTranscriptReader {
      * @param showAll when true, also surface lines/blocks normally hidden as noise (system
      *                lines, redacted thinking, and any unrecognized type) as {@link Kind#SYSTEM}.
      */
-    static Tail parseFrom(Path jsonl, long fromOffset, boolean showAll) throws IOException {
+    public static Tail parseFrom(Path jsonl, long fromOffset, boolean showAll) throws IOException {
         long size = Files.size(jsonl);
         if (fromOffset < 0) fromOffset = 0;
         if (fromOffset >= size) return new Tail(List.of(), fromOffset);

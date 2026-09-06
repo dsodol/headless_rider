@@ -4,6 +4,11 @@
     "description": "HeadlessRider",
     "icon": "data/icons/HeadlessRider.ico"
   },
+  "CodexUI": {
+    "mainClass": "com.sodol.headless_rider.apps.CodexUI",
+    "description": "Codex UI - interactive OpenAI Codex CLI sessions",
+    "icon": "data/icons/CodexUI.ico"
+  },
   "count_session_tokens": {
     "mainClass": "com.sodol.dscw.cli_util_apps.CountSessionTokens",
     "description": "Count tokens in a HeadlessRider session via Anthropic count_tokens API",

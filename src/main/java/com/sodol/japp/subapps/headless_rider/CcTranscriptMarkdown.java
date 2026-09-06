@@ -13,7 +13,7 @@ import java.util.List;
  * <p>Tool <em>results</em> are verbose, so they are omitted unless {@code includeToolResults}
  * is set; tool <em>calls</em> are always shown so the flow of what Claude did stays visible.</p>
  */
-final class CcTranscriptMarkdown {
+public final class CcTranscriptMarkdown {
     private static final ObjectMapper mapper = new ObjectMapper();
 
     private CcTranscriptMarkdown() {}
@@ -30,9 +30,21 @@ final class CcTranscriptMarkdown {
     static String render(List<CcTranscriptReader.Entry> entries, boolean includeToolResults,
                          String chatName, String workingDir, String sessionId,
                          String model, String exportedAt) {
+        return render(entries, includeToolResults, chatName, workingDir, sessionId, model, exportedAt,
+                "Claude");
+    }
+
+    /**
+     * Same as the 7-arg form, with the assistant's display name made explicit so the same
+     * renderer serves other agents' transcripts (e.g. "Codex"). {@code assistantName} is used
+     * for the assistant section heading and the default document title.
+     */
+    public static String render(List<CcTranscriptReader.Entry> entries, boolean includeToolResults,
+                                String chatName, String workingDir, String sessionId,
+                                String model, String exportedAt, String assistantName) {
         StringBuilder sb = new StringBuilder();
 
-        sb.append("# ").append(blank(chatName) ? "Claude Code session" : chatName).append("\n\n");
+        sb.append("# ").append(blank(chatName) ? assistantName + " session" : chatName).append("\n\n");
         sb.append("- **Session:** ").append(nz(sessionId)).append("\n");
         sb.append("- **Working dir:** ").append(nz(workingDir)).append("\n");
         sb.append("- **Model:** ").append(blank(model) ? "default" : model).append("\n");
@@ -47,7 +59,7 @@ final class CcTranscriptMarkdown {
                 }
                 case ASSISTANT -> {
                     // Assistant text is already Markdown — emit verbatim.
-                    sb.append("## Claude\n\n").append(textBlock(e.text()));
+                    sb.append("## ").append(assistantName).append("\n\n").append(textBlock(e.text()));
                     appendMeta(sb, e.meta());
                 }
                 case THINKING -> {

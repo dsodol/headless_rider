@@ -18,7 +18,6 @@ import com.sodol.japp.shared.PathOrder;
 import com.sodol.japp.subapps.claude.ClaudeSubapp;
 import com.sodol.japp.subapps.default_subapp.snippets.SnippetsFrame;
 import com.sodol.japp.subapps.terminal.TerminalControl;
-import com.sodol.japp.webview2.DS_WebView2;
 import org.eclipse.swt.SWT;
 import org.eclipse.swt.custom.CTabFolder;
 import org.eclipse.swt.custom.CTabItem;
@@ -110,19 +109,13 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
     private org.eclipse.swt.widgets.List trackedList;
     private List<String> defaultMcpDirsToSeed;
 
-    // Transcript tab — read-only view mined from Claude Code's own on-disk JSONL records.
-    // It tails the append-only JSONL: a 1s timer reads only the bytes past transcriptOffset
-    // and appends just the new entries, never re-navigating during normal operation.
-    private DS_WebView2 transcriptWebView;
-    private CTabItem transcriptTab;       // the Transcript tab, for the reveal-scroll listener
-    private boolean transcriptRevealed;   // one-shot: snap to bottom the first time the tab is shown
+    // Transcript tab — read-only view mined from Claude Code's own on-disk JSONL records,
+    // rendered and tailed by the shared TranscriptView; this frame only supplies the Source
+    // (where the JSONL is + how to parse it) and persists the "Show all" toggle.
+    private TranscriptView transcriptView;
+    private CTabItem transcriptTab;       // the Transcript tab, for the reveal listener
     private Path ccCwd; // the cwd CC was launched in (used to locate its transcript folder)
     @DS_ORM protected boolean transcriptShowAll = false; // surface system/redacted/unknown lines
-    private Path transcriptFile;     // cached once located (avoids re-scanning every tick)
-    private long transcriptOffset;   // bytes of the JSONL already consumed/rendered
-    private boolean transcriptPolling; // guards the self-rescheduling poll timer
-    private boolean transcriptNoneShown; // "no transcript yet" note emitted once
-    private static final long TRANSCRIPT_POLL_MS = 1000;
 
     // HR-style input area below the tabs; submits into the interactive terminal.
     private ChatInputAreaWithAttachments inputArea;
@@ -374,57 +367,37 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
 
         // Transcript tab — mined from Claude Code's own JSONL records, rendered with the same
         // WebView2 surface HeadlessRiderFrame uses for its Messages tab (shared HTML + JS API).
+        // The shared TranscriptView owns the rendering + tailing; this frame supplies only
+        // where the JSONL is and how to parse it.
         transcriptTab = new CTabItem(tabFolder, SWT.NONE);
         transcriptTab.setText("Transcript");
-        Composite transcriptPanel = new Composite(tabFolder, SWT.NONE);
-        transcriptTab.setControl(transcriptPanel);
-        GridLayout transcriptLayout = new GridLayout(1, false);
-        transcriptLayout.marginWidth = 0;
-        transcriptLayout.marginHeight = 0;
-        transcriptLayout.verticalSpacing = 0;
-        transcriptPanel.setLayout(transcriptLayout);
+        final HeadlessRiderSubapp hrSubappForTranscript = (HeadlessRiderSubapp) getOwnerSubapp();
+        transcriptView = new TranscriptView(tabFolder, getApp(), new TranscriptView.Source() {
+            @Override
+            public Path locate() {
+                return CcTranscriptReader.locate(hrSubappForTranscript.resolvedClaudeDataDir(), ccCwd, frameUuid);
+            }
 
-        Composite transcriptBar = new Composite(transcriptPanel, SWT.NONE);
-        transcriptBar.setLayout(new GridLayout(4, false));
-        transcriptBar.setLayoutData(new GridData(SWT.LEFT, SWT.TOP, true, false));
-        Button reloadButton = new Button(transcriptBar, SWT.PUSH);
-        reloadButton.setText("Reload");
-        reloadButton.addListener(SWT.Selection, e -> reloadTranscript());
-        Button showAllButton = new Button(transcriptBar, SWT.CHECK);
-        showAllButton.setText("Show all");
-        showAllButton.setSelection(transcriptShowAll);
-        showAllButton.addListener(SWT.Selection, e -> {
-            transcriptShowAll = showAllButton.getSelection();
+            @Override
+            public CcTranscriptReader.Tail parseFrom(Path file, long fromOffset, boolean showAll) throws IOException {
+                return CcTranscriptReader.parseFrom(file, fromOffset, showAll);
+            }
+
+            @Override
+            public String notFoundNote() {
+                return "No transcript found yet for session " + frameUuid
+                        + ".\nSend a message in the Terminal tab to begin.";
+            }
+        }, "Claude:", transcriptShowAll, v -> {
+            transcriptShowAll = v;
             saveCfg(); // persist the toggle via the frame's @DS_ORM suffix
-            reloadTranscript(); // filter change rebuilds: it alters which historical lines show
         });
-        Button collapseAllButton = new Button(transcriptBar, SWT.PUSH);
-        collapseAllButton.setText("Collapse all CC messages");
-        collapseAllButton.addListener(SWT.Selection, e -> execTranscript("collapseAll()"));
-        Button expandAllButton = new Button(transcriptBar, SWT.PUSH);
-        expandAllButton.setText("Expand all");
-        expandAllButton.addListener(SWT.Selection, e -> execTranscript("expandAll()"));
+        transcriptTab.setControl(transcriptView);
 
-        transcriptWebView = new DS_WebView2(transcriptPanel, SWT.NONE, null,
-                getApp().getWorkingDirectory().resolve("data_runtime/webview2_userdata"));
-        transcriptWebView.setLayoutData(new GridData(SWT.FILL, SWT.FILL, true, true));
-        transcriptWebView.onReady(() -> {
-            if (isDisposed() || transcriptWebView.isDisposed()) return;
-            getDisplay().asyncExec(() -> {
-                reloadTranscript();   // initial full populate
-                startTranscriptPoll(); // then tail for runtime updates
-            });
-        });
-
-        // The transcript is populated while this tab is hidden (zero-sized webview), so the
-        // per-message sticky scroll resolves to the top. Snap to the bottom once, the first time
-        // the tab is actually revealed and sized. asyncExec lets the tab's resize settle first;
-        // requestAnimationFrame waits for the webview's post-resize relayout.
+        // First reveal of the tab: let the view snap to the bottom once it is sized.
         tabFolder.addListener(SWT.Selection, e -> {
-            if (!transcriptRevealed && tabFolder.getSelection() == transcriptTab) {
-                transcriptRevealed = true;
-                getDisplay().asyncExec(() -> execTranscript(
-                        "requestAnimationFrame(function(){window.scrollTo(0,document.body.scrollHeight);})"));
+            if (tabFolder.getSelection() == transcriptTab) {
+                transcriptView.onRevealed();
             }
         });
 
@@ -1156,121 +1129,6 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
     }
 
     // =========================================================================
-    // Transcript (mined from Claude Code's on-disk JSONL records)
-    // =========================================================================
-
-    /**
-     * Full rebuild: re-navigate to a fresh messages page (clearing the DOM), reset the read
-     * cursor, then populate from byte 0. Used only for explicit/user actions — initial load,
-     * the "Show all" toggle, a font change, and the manual Reload button — never for routine
-     * runtime updates (those append incrementally via {@link #consumeNewLines}).
-     */
-    private void reloadTranscript() {
-        if (transcriptWebView == null || transcriptWebView.isDisposed()) return;
-        transcriptWebView.navigateToString(HeadlessRiderFrame.buildMessagesHtml(getApp()), () -> {
-            if (isDisposed() || transcriptWebView.isDisposed()) return;
-            transcriptFile = null;
-            transcriptOffset = 0;
-            transcriptNoneShown = false;
-            consumeNewLines();
-        });
-    }
-
-    /**
-     * Tail the JSONL: read only the bytes appended since {@link #transcriptOffset} and append
-     * the resulting entries to the existing DOM (no re-navigation). The cheap idle path is a
-     * single {@code Files.size()} compare. Called by the poll timer and right after a reload.
-     */
-    private void consumeNewLines() {
-        if (transcriptWebView == null || transcriptWebView.isDisposed()) return;
-
-        if (transcriptFile == null) {
-            transcriptFile = CcTranscriptReader.locate(
-                    ((HeadlessRiderSubapp) getOwnerSubapp()).resolvedClaudeDataDir(), ccCwd, frameUuid);
-            if (transcriptFile == null) {
-                if (!transcriptNoneShown) {
-                    transcriptNoneShown = true;
-                    execTranscript("addMsg('', 'role-assistant', " + HeadlessRiderFrame.toJs(
-                            "No transcript found yet for session " + frameUuid
-                                    + ".\nSend a message in the Terminal tab to begin.") + ")");
-                }
-                return;
-            }
-        }
-
-        try {
-            long size = Files.size(transcriptFile);
-            if (size == transcriptOffset) return;            // nothing new
-            if (size < transcriptOffset) { reloadTranscript(); return; } // replaced/rotated
-
-            CcTranscriptReader.Tail tail =
-                    CcTranscriptReader.parseFrom(transcriptFile, transcriptOffset, transcriptShowAll);
-            renderEntries(tail.entries());
-            transcriptOffset = tail.nextOffset();
-        } catch (IOException e) {
-            log.warn("Failed to read transcript {}", transcriptFile, e);
-            execTranscript("addMsg('Error:', 'role-error', "
-                    + HeadlessRiderFrame.toJs("Failed to read transcript: " + e.getMessage()) + ")");
-        }
-    }
-
-    /** Append a batch of mined entries to the WebView via the shared message JS API. */
-    private void renderEntries(List<CcTranscriptReader.Entry> entries) {
-        for (CcTranscriptReader.Entry en : entries) {
-            String ts = HeadlessRiderFrame.toJs(en.meta());  // footer metadata line, or null
-            switch (en.kind()) {
-                case USER -> execTranscript("addMsg('You:', 'role-user', "
-                        + HeadlessRiderFrame.toJs(en.text()) + ", false, " + ts + ")");
-                case ASSISTANT -> execTranscript("addMsgHtml('Claude:', 'role-assistant', "
-                        + HeadlessRiderFrame.toJs(HeadlessRiderFrame.renderMarkdown(en.text())) + ", false, " + ts + ")");
-                case THINKING -> execTranscript("addMsg('Thinking:', 'role-assistant', "
-                        + HeadlessRiderFrame.toJs(en.text()) + ", false, " + ts + ")");
-                case TOOL_USE -> execTranscript("addToolUse("
-                        + HeadlessRiderFrame.toJs(en.toolName()) + ","
-                        + HeadlessRiderFrame.toJs(en.text()) + ","
-                        + HeadlessRiderFrame.toJs(en.toolId()) + "," + ts + ")");
-                case TOOL_RESULT -> execTranscript("addToolResult("
-                        + HeadlessRiderFrame.toJs(en.toolId()) + ","
-                        + HeadlessRiderFrame.toJs(en.text()) + "," + en.isError() + "," + ts + ")");
-                case SUMMARY -> execTranscript("addMsg('Summary:', 'role-assistant', "
-                        + HeadlessRiderFrame.toJs(en.text()) + ", true, " + ts + ")");
-                case SYSTEM -> execTranscript("addMsg('System:', 'role-tool', "
-                        + HeadlessRiderFrame.toJs(en.text()) + ", true, " + ts + ")");
-                case CHANNEL -> execTranscript("addMsg("
-                        + HeadlessRiderFrame.toJs("Channel (" + en.toolName() + "):") + ", 'role-tool', "
-                        + HeadlessRiderFrame.toJs(en.text()) + ", false, " + ts + ")");
-            }
-        }
-    }
-
-    /**
-     * Start the self-rescheduling tail timer. Each tick appends any newly-written lines, then
-     * re-arms while the frame and webview are alive. Stopped by {@link #handleCloseRequest}.
-     */
-    private void startTranscriptPoll() {
-        if (transcriptPolling) return;
-        transcriptPolling = true;
-        scheduleTranscriptTick();
-    }
-
-    private void scheduleTranscriptTick() {
-        if (!transcriptPolling || isDisposed()) return;
-        org.eclipse.swt.widgets.Display display = getDisplay();
-        if (display == null || display.isDisposed()) return;
-        display.timerExec((int) TRANSCRIPT_POLL_MS, () -> {
-            if (!transcriptPolling || isDisposed()) return;
-            consumeNewLines();
-            scheduleTranscriptTick();
-        });
-    }
-
-    private void execTranscript(String script) {
-        if (transcriptWebView != null && !transcriptWebView.isDisposed()) {
-            transcriptWebView.executeScript(script, null);
-        }
-    }
-
-    // =========================================================================
     // Input area -> interactive terminal
     // =========================================================================
 
@@ -1529,16 +1387,18 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
             terminal.onAppConfigChanged();
         }
         // Font change needs a full rebuild (the page CSS is baked into the HTML template).
-        if (transcriptWebView != null && !transcriptWebView.isDisposed()) {
-            reloadTranscript();
+        if (transcriptView != null && !transcriptView.isDisposed()) {
+            transcriptView.onAppConfigChanged();
         }
     }
 
     @Override
     public void handleCloseRequest() {
         log.debug("CC UI frame #{} close requested", displayNumber);
-        transcriptPolling = false; // stop the tail timer
-        stopBackupTimer();         // stop the input-draft pickup timer
+        if (transcriptView != null && !transcriptView.isDisposed()) {
+            transcriptView.stopPolling(); // stop the tail timer
+        }
+        stopBackupTimer();                // stop the input-draft pickup timer
         if (sessionOpenWorker != null) {
             sessionOpenWorker.interrupt(); // best-effort cancel of an in-flight open
         }
