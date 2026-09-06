@@ -76,8 +76,10 @@ public class CodexUiFrame extends ContentFrame implements DS_SingleRowCfg {
     static final String[] MODELS = {DEFAULT_MODEL, "gpt-5-codex", "gpt-5"};
     // "default" means: pass no model_reasoning_effort override.
     static final String[] REASONING_EFFORTS = {"default", "low", "medium", "high", "xhigh"};
-    // codex --sandbox values; first is the default.
-    static final String[] SANDBOXES = {"workspace-write", "read-only", "danger-full-access"};
+    // codex --sandbox values; first is the default. read-only by default: file changes are
+    // meant to go through the hr-mcp tools, and the OS sandbox then blocks any built-in
+    // write path that survives (apply_patch has no config switch of its own).
+    static final String[] SANDBOXES = {"read-only", "workspace-write", "danger-full-access"};
     // codex --ask-for-approval values; first is the default.
     static final String[] APPROVALS = {"on-request", "untrusted", "never"};
 
@@ -99,6 +101,9 @@ public class CodexUiFrame extends ContentFrame implements DS_SingleRowCfg {
     private String reasoningEffort = REASONING_EFFORTS[0];
     private String sandbox = SANDBOXES[0];
     private String approval = APPROVALS[0];
+    // Drop Codex's built-in shell tools (features.shell_tool / features.unified_exec) so the
+    // model works through the hr-mcp tools only. Default on; header field; next-resume.
+    private boolean disableShellTools = true;
     // Per-session "tracked files" (Tracked files tab). Pure UI state, live at once.
     private List<String> trackedFiles = new ArrayList<>();
     // The session id Codex assigned (learned after the first launch); null until discovered.
@@ -174,6 +179,7 @@ public class CodexUiFrame extends ContentFrame implements DS_SingleRowCfg {
     public void setReasoningEffort(String reasoningEffort) { this.reasoningEffort = reasoningEffort; }
     public void setSandbox(String sandbox) { this.sandbox = sandbox; }
     public void setApproval(String approval) { this.approval = approval; }
+    public void setDisableShellTools(boolean disableShellTools) { this.disableShellTools = disableShellTools; }
     public void setDefaultMcpDirsToSeed(List<String> dirs) { this.defaultMcpDirsToSeed = dirs; }
 
     private CodexUiSubapp subapp() {
@@ -514,6 +520,18 @@ public class CodexUiFrame extends ContentFrame implements DS_SingleRowCfg {
             updateHeader("approval -> " + approval, h -> h.put("approval", approval));
         });
 
+        Button shellToggle = new Button(props, SWT.CHECK);
+        shellToggle.setText("Disable Codex built-in shell tools (MCP tools only; effective after next resume)");
+        GridData shellToggleData = new GridData(SWT.LEFT, SWT.TOP, false, false);
+        shellToggleData.horizontalSpan = 2;
+        shellToggle.setLayoutData(shellToggleData);
+        shellToggle.setSelection(disableShellTools);
+        shellToggle.addListener(SWT.Selection, e -> {
+            disableShellTools = shellToggle.getSelection();
+            updateHeader("disableShellTools -> " + disableShellTools,
+                    h -> h.put("disableShellTools", disableShellTools));
+        });
+
         Label dirsLabel = new Label(props, SWT.NONE);
         dirsLabel.setText("MCP Directories:");
         GridData dirsLabelData = new GridData(SWT.LEFT, SWT.TOP, false, false);
@@ -749,6 +767,10 @@ public class CodexUiFrame extends ContentFrame implements DS_SingleRowCfg {
         if (reasoningEffort != null && !reasoningEffort.isEmpty() && !"default".equals(reasoningEffort)) {
             cmd.append(" -c ").append(q("model_reasoning_effort=\"" + reasoningEffort + "\""));
         }
+        // Both shell tools must go, or the model still has a shell via the other one.
+        if (disableShellTools) {
+            cmd.append(" -c features.shell_tool=false -c features.unified_exec=false");
+        }
         String mcpUrl = "http://localhost:" + subapp().getMcpPort() + "/" + frameUuid + "/mcp";
         cmd.append(" -c ").append(q("mcp_servers.hr-mcp.url=\"" + mcpUrl + "\""));
 
@@ -775,6 +797,7 @@ public class CodexUiFrame extends ContentFrame implements DS_SingleRowCfg {
         sb.append("Effort      : ").append(reasoningEffort).append('\n');
         sb.append("Sandbox     : ").append(sandbox).append('\n');
         sb.append("Approval    : ").append(approval).append('\n');
+        sb.append("Shell tools : ").append(disableShellTools ? "disabled (MCP tools only)" : "Codex built-in").append('\n');
         sb.append('\n');
         sb.append("Command line:\n").append(command).append('\n');
         sb.append('\n');
@@ -822,6 +845,7 @@ public class CodexUiFrame extends ContentFrame implements DS_SingleRowCfg {
             if (reasoningEffort != null) header.put("reasoningEffort", reasoningEffort);
             if (sandbox != null) header.put("sandbox", sandbox);
             if (approval != null) header.put("approval", approval);
+            header.put("disableShellTools", disableShellTools);
             header.set("trackedFiles", mapper.valueToTree(trackedFiles));
             Files.writeString(file, mapper.writeValueAsString(header) + "\n", StandardCharsets.UTF_8);
             log.info("Created Codex UI session file: {}", file);
@@ -848,6 +872,7 @@ public class CodexUiFrame extends ContentFrame implements DS_SingleRowCfg {
             if (sb != null) sandbox = sb;
             String ap = h.path("approval").asText(null);
             if (ap != null) approval = ap;
+            disableShellTools = h.path("disableShellTools").asBoolean(disableShellTools);
             String cid = h.path("codexSessionId").asText(null);
             if (cid != null && !cid.isEmpty()) {
                 codexSessionId = cid;

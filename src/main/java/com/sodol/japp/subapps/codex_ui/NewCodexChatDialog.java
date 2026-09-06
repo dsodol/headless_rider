@@ -44,6 +44,7 @@ public class NewCodexChatDialog {
     private String reasoningEffort;
     private String sandbox;
     private String approval;
+    private boolean disableShellTools = true;
     private boolean ok;
 
     public NewCodexChatDialog(Shell parentShell, Path defaultDirectory,
@@ -200,6 +201,15 @@ public class NewCodexChatDialog {
         for (String s : CodexUiFrame.APPROVALS) approvalCombo.add(s);
         approvalCombo.select(0);
 
+        // Built-in shell tools off by default: the model works through the hr-mcp tools.
+        new Label(general, SWT.NONE); // spacer
+        Button shellCheck = new Button(general, SWT.CHECK);
+        shellCheck.setText("Disable Codex built-in shell tools (MCP tools only)");
+        GridData shellData = new GridData(SWT.FILL, SWT.CENTER, true, false);
+        shellData.horizontalSpan = 2;
+        shellCheck.setLayoutData(shellData);
+        shellCheck.setSelection(disableShellTools);
+
         // ---- Button bar ----
         Composite buttonBar = new Composite(shell, SWT.NONE);
         buttonBar.setLayoutData(new GridData(SWT.RIGHT, SWT.CENTER, true, false));
@@ -253,6 +263,7 @@ public class NewCodexChatDialog {
             reasoningEffort = effortCombo.getText();
             sandbox = sandboxCombo.getText();
             approval = approvalCombo.getText();
+            disableShellTools = shellCheck.getSelection();
             ok = true;
             shell.dispose();
         });
@@ -296,6 +307,7 @@ public class NewCodexChatDialog {
     public String getReasoningEffort() { return reasoningEffort; }
     public String getSandbox() { return sandbox; }
     public String getApproval() { return approval; }
+    public boolean isDisableShellTools() { return disableShellTools; }
 
     private static String shortDirName(String path) {
         if (path == null || path.isEmpty()) return "";

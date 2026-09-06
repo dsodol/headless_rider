@@ -440,6 +440,7 @@ public class CodexUiSubapp extends Subapp implements DS_SingleRowCfg {
         f.setReasoningEffort(dialog.getReasoningEffort());
         f.setSandbox(dialog.getSandbox());
         f.setApproval(dialog.getApproval());
+        f.setDisableShellTools(dialog.isDisableShellTools());
         f.setDefaultMcpDirsToSeed(seedDirs);
         f.createContent();
         openFrames.put(uuid, f);
