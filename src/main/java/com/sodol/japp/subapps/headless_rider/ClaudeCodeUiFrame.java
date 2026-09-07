@@ -114,6 +114,8 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
     // (where the JSONL is + how to parse it) and persists the "Show all" toggle.
     private TranscriptView transcriptView;
     private CTabItem transcriptTab;       // the Transcript tab, for the reveal listener
+    private CTabItem codexParticipantTab; // optional "Codex participant" observer tab
+    private com.sodol.japp.subapps.codex_ui.CodexParticipantPanel codexParticipantPanel;
     private Path ccCwd; // the cwd CC was launched in (used to locate its transcript folder)
     @DS_ORM protected boolean transcriptShowAll = false; // surface system/redacted/unknown lines
 
@@ -460,6 +462,46 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
         reReadTrackedButton.addListener(SWT.Selection, e -> insertReReadForSelection());
 
         refreshTrackedList();
+
+        // Codex participant — an optional, fully isolated observer of this session. It only READS
+        // this session's transcript and runs a separate `codex app-server` process; it never
+        // writes to the terminal or the chat's MCP context. Built defensively: if constructing it
+        // throws (e.g. WebView2 or process issues), the frame carries on without the tab. It must
+        // never affect the main chat.
+        try {
+            codexParticipantTab = new CTabItem(tabFolder, SWT.NONE);
+            codexParticipantTab.setText("Codex participant");
+            TranscriptView.Source ccSourceForCodex = new TranscriptView.Source() {
+                @Override
+                public Path locate() {
+                    return CcTranscriptReader.locate(hrSubappForTranscript.resolvedClaudeDataDir(), ccCwd, frameUuid);
+                }
+
+                @Override
+                public CcTranscriptReader.Tail parseFrom(Path file, long fromOffset, boolean showAll) throws IOException {
+                    return CcTranscriptReader.parseFrom(file, fromOffset, showAll);
+                }
+            };
+            Path participantTranscript = getApp().getWorkingDirectory()
+                    .resolve("data_runtime/codex_participant/" + frameUuid + ".jsonl");
+            String ccLabel = "#" + displayNumber + " " + (chatName != null ? chatName : "Claude");
+            codexParticipantPanel = new com.sodol.japp.subapps.codex_ui.CodexParticipantPanel(
+                    tabFolder, getApp(), ccLabel, ccCwd, ccSourceForCodex, participantTranscript);
+            codexParticipantTab.setControl(codexParticipantPanel);
+            tabFolder.addListener(SWT.Selection, e -> {
+                if (codexParticipantTab != null && !codexParticipantTab.isDisposed()
+                        && tabFolder.getSelection() == codexParticipantTab
+                        && codexParticipantPanel != null && !codexParticipantPanel.isDisposed()) {
+                    codexParticipantPanel.onRevealed();
+                }
+            });
+        } catch (Throwable t) {
+            log.warn("CC UI #{}: Codex participant tab unavailable: {}", displayNumber, t.toString());
+            if (codexParticipantPanel != null && !codexParticipantPanel.isDisposed()) codexParticipantPanel.dispose();
+            if (codexParticipantTab != null && !codexParticipantTab.isDisposed()) codexParticipantTab.dispose();
+            codexParticipantPanel = null;
+            codexParticipantTab = null;
+        }
 
         CTabItem propsTab = new CTabItem(tabFolder, SWT.NONE);
         propsTab.setText("Properties");
@@ -1390,6 +1432,9 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
         if (transcriptView != null && !transcriptView.isDisposed()) {
             transcriptView.onAppConfigChanged();
         }
+        if (codexParticipantPanel != null && !codexParticipantPanel.isDisposed()) {
+            try { codexParticipantPanel.onAppConfigChanged(); } catch (RuntimeException ignored) { }
+        }
     }
 
     @Override
@@ -1397,6 +1442,9 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
         log.debug("CC UI frame #{} close requested", displayNumber);
         if (transcriptView != null && !transcriptView.isDisposed()) {
             transcriptView.stopPolling(); // stop the tail timer
+        }
+        if (codexParticipantPanel != null && !codexParticipantPanel.isDisposed()) {
+            try { codexParticipantPanel.stop(); } catch (RuntimeException ignored) { } // kill observer + poll
         }
         stopBackupTimer();                // stop the input-draft pickup timer
         if (sessionOpenWorker != null) {

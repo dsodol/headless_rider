@@ -25,6 +25,27 @@ public class HeadlessRiderTools {
         registerTools(ctx, registry, null);
     }
 
+    /**
+     * Register only READ tools on the given context — for the Codex "participant" observer, which
+     * must be able to read the repo to follow a Claude session but must never mutate it. Because
+     * MCP tools execute inside HeadlessRider (not inside Codex's sandbox), safety here means the
+     * write/edit/delete/exec tools are simply <em>not registered</em>, not merely sandboxed.
+     * No {@code provide_opinion} tool is added here; the participant adds that itself.
+     */
+    public static void registerReadOnlyTools(McpContext ctx, SandboxRegistryRealPaths registry) {
+        FileSnapshotStore snapshots = new FileSnapshotStore();
+        ctx.addTool(() -> new EchoTool(), EchoTool.schema());
+        ctx.addTool(() -> new ListDirTool(registry, false, null), ListDirTool.schema(registry));
+        ctx.addTool(() -> new ReadFileTool(registry, snapshots, null), ReadFileTool.schema());
+        ctx.addTool(() -> new GlobTool(registry, null), GlobTool.schema());
+        ctx.addTool(() -> new GrepTool(registry, null), GrepTool.schema());
+        ctx.addTool(() -> new FileExistsTool(registry, null), FileExistsTool.schema());
+        ctx.addTool(() -> new FileInfoTool(registry, null), FileInfoTool.schema());
+        ctx.addTool(() -> new TailFileTool(registry, null), TailFileTool.schema());
+        ctx.addTool(() -> new DiffTool(registry, null), DiffTool.schema());
+        ctx.addTool(() -> new DeltaTool(registry, snapshots, null), DeltaTool.schema());
+    }
+
     public static void registerTools(McpContext ctx, SandboxRegistryRealPaths registry, Display display) {
 
         ctx.addTool(() -> new EchoTool(), EchoTool.schema());

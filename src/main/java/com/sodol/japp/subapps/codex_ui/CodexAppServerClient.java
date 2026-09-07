@@ -1,0 +1,328 @@
+package com.sodol.japp.subapps.codex_ui;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import java.io.BufferedReader;
+import java.io.BufferedWriter;
+import java.io.InputStreamReader;
+import java.io.OutputStreamWriter;
+import java.lang.invoke.MethodHandles;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.BiConsumer;
+import java.util.function.Consumer;
+
+/**
+ * Minimal, defensive JSON-RPC 2.0 client for a {@code codex app-server} child process over
+ * stdio (newline-delimited JSON). Purpose-built for the Codex "participant" observer: start the
+ * process, {@code initialize}, open a thread, feed it context, and read lifecycle notifications.
+ *
+ * <h2>Isolation contract</h2>
+ * This class must never crash the host app. Every read/write happens on daemon threads with
+ * catch-all handlers; a broken pipe, malformed line, or dead process degrades to
+ * {@link #isAlive()} returning false and pending requests completing exceptionally — never an
+ * exception escaping to the UI thread. Callers get {@link CompletableFuture}s and are expected
+ * to attach their own timeouts/handlers.
+ *
+ * <p>Not a general JSON-RPC client: it tracks request/response by id, forwards notifications to a
+ * listener, and simply logs server-initiated requests (with read-only tools and pre-approved MCP
+ * calls the observer should never receive approval prompts).</p>
+ */
+public class CodexAppServerClient {
+
+    private static final Logger log = LoggerFactory.getLogger(MethodHandles.lookup().lookupClass());
+    private static final ObjectMapper MAPPER = new ObjectMapper();
+
+    private final String label;                 // for logs/threads, e.g. "codex-obs-<id>"
+    private final Consumer<JsonNode> onNotification;
+    private final Consumer<String> onFatal;     // called once when the connection dies; may be null
+
+    private final AtomicLong idSeq = new AtomicLong(1);
+    private final Map<Long, CompletableFuture<JsonNode>> pending = new ConcurrentHashMap<>();
+    private final AtomicBoolean alive = new AtomicBoolean(false);
+    private final AtomicBoolean fatalFired = new AtomicBoolean(false);
+    private final Object writeLock = new Object();
+
+    private Process process;
+    private BufferedWriter stdin;
+    private Thread readerThread;
+    private Thread stderrThread;
+
+    /**
+     * @param label          short id for threads/logs
+     * @param onNotification receives every server notification (method-only message); off the UI thread
+     * @param onFatal        called once if/when the connection dies; may be null
+     */
+    public CodexAppServerClient(String label, Consumer<JsonNode> onNotification, Consumer<String> onFatal) {
+        this.label = label == null ? "codex-app-server" : label;
+        this.onNotification = onNotification;
+        this.onFatal = onFatal;
+    }
+
+    // ==================================================================== lifecycle
+
+    /**
+     * Launch the child process. Returns true on a successful spawn (not a guarantee the server
+     * is ready — call {@link #initialize}). Never throws.
+     *
+     * @param command full command tokens, e.g. ["cmd.exe","/c","codex","app-server", ...]
+     * @param cwd     working directory, or null to inherit
+     * @param env     extra environment entries, or null to inherit only
+     */
+    public synchronized boolean start(List<String> command, Path cwd, Map<String, String> env) {
+        if (alive.get()) return true;
+        try {
+            ProcessBuilder pb = new ProcessBuilder(command);
+            if (cwd != null) pb.directory(cwd.toFile());
+            if (env != null) pb.environment().putAll(env);
+            pb.redirectErrorStream(false);
+            process = pb.start();
+
+            stdin = new BufferedWriter(new OutputStreamWriter(process.getOutputStream(), StandardCharsets.UTF_8));
+            alive.set(true);
+
+            readerThread = new Thread(this::readLoop, label + "-reader");
+            readerThread.setDaemon(true);
+            readerThread.start();
+
+            stderrThread = new Thread(this::stderrLoop, label + "-stderr");
+            stderrThread.setDaemon(true);
+            stderrThread.start();
+
+            log.info("[{}] app-server started: {}", label, String.join(" ", command));
+            return true;
+        } catch (Exception e) {
+            log.warn("[{}] failed to start app-server: {}", label, e.toString());
+            fireFatal("failed to start: " + e.getMessage());
+            cleanup();
+            return false;
+        }
+    }
+
+    public boolean isAlive() {
+        return alive.get() && process != null && process.isAlive();
+    }
+
+    /** Best-effort shutdown: destroy the process, stop threads, fail pending requests. Never throws. */
+    public synchronized void close() {
+        alive.set(false);
+        try {
+            if (process != null) {
+                process.destroy();
+                if (!process.waitFor(2, TimeUnit.SECONDS)) {
+                    process.destroyForcibly();
+                }
+            }
+        } catch (Exception ignored) {
+            // fall through to cleanup
+        }
+        cleanup();
+    }
+
+    private void cleanup() {
+        try {
+            if (stdin != null) stdin.close();
+        } catch (Exception ignored) {
+        }
+        // Fail any outstanding requests so callers' futures never hang forever.
+        for (Map.Entry<Long, CompletableFuture<JsonNode>> e : pending.entrySet()) {
+            e.getValue().completeExceptionally(new IllegalStateException("app-server closed"));
+        }
+        pending.clear();
+    }
+
+    // ==================================================================== requests
+
+    /**
+     * Send a JSON-RPC request; the returned future completes with the {@code result} node (or
+     * completes exceptionally on {@code error}/disconnect). Never throws synchronously.
+     */
+    public CompletableFuture<JsonNode> request(String method, ObjectNode params) {
+        CompletableFuture<JsonNode> future = new CompletableFuture<>();
+        if (!isAlive()) {
+            future.completeExceptionally(new IllegalStateException("app-server not running"));
+            return future;
+        }
+        long id = idSeq.getAndIncrement();
+        pending.put(id, future);
+
+        ObjectNode msg = MAPPER.createObjectNode();
+        msg.put("id", id);
+        msg.put("method", method);
+        msg.set("params", params != null ? params : MAPPER.createObjectNode());
+
+        if (!writeLine(msg)) {
+            pending.remove(id);
+            future.completeExceptionally(new IllegalStateException("write failed"));
+        }
+        return future;
+    }
+
+    /** Convenience: request with a timeout applied to the returned future. */
+    public CompletableFuture<JsonNode> request(String method, ObjectNode params, long timeoutMs) {
+        return request(method, params).orTimeout(timeoutMs, TimeUnit.MILLISECONDS);
+    }
+
+    /** Send a JSON-RPC notification (no id, no response expected). Returns false on write failure. */
+    public boolean notify(String method, ObjectNode params) {
+        if (!isAlive()) return false;
+        ObjectNode msg = MAPPER.createObjectNode();
+        msg.put("method", method);
+        msg.set("params", params != null ? params : MAPPER.createObjectNode());
+        return writeLine(msg);
+    }
+
+    private boolean writeLine(ObjectNode msg) {
+        synchronized (writeLock) {
+            try {
+                stdin.write(MAPPER.writeValueAsString(msg));
+                stdin.write("\n");
+                stdin.flush();
+                return true;
+            } catch (Exception e) {
+                log.warn("[{}] write failed: {}", label, e.toString());
+                alive.set(false);
+                fireFatal("write failed: " + e.getMessage());
+                return false;
+            }
+        }
+    }
+
+    // ==================================================================== read loops
+
+    private void readLoop() {
+        try (BufferedReader r = new BufferedReader(
+                new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8))) {
+            String line;
+            while ((line = r.readLine()) != null) {
+                if (line.isBlank()) continue;
+                dispatch(line);
+            }
+        } catch (Exception e) {
+            if (alive.get()) log.warn("[{}] reader ended: {}", label, e.toString());
+        } finally {
+            alive.set(false);
+            fireFatal("connection closed");
+            // Fail outstanding requests.
+            for (Map.Entry<Long, CompletableFuture<JsonNode>> e : pending.entrySet()) {
+                e.getValue().completeExceptionally(new IllegalStateException("app-server closed"));
+            }
+            pending.clear();
+        }
+    }
+
+    private void dispatch(String line) {
+        JsonNode node;
+        try {
+            node = MAPPER.readTree(line);
+        } catch (Exception e) {
+            log.debug("[{}] unparseable line dropped: {}", label, truncate(line));
+            return;
+        }
+        try {
+            boolean hasId = node.has("id") && !node.get("id").isNull();
+            boolean hasMethod = node.has("method") && !node.get("method").isNull();
+
+            if (hasId && !hasMethod) {
+                // Response to one of our requests.
+                long id = node.get("id").asLong(-1);
+                CompletableFuture<JsonNode> future = pending.remove(id);
+                if (future != null) {
+                    if (node.has("error") && !node.get("error").isNull()) {
+                        future.completeExceptionally(new RpcException(node.get("error")));
+                    } else {
+                        future.complete(node.get("result"));
+                    }
+                }
+                return;
+            }
+
+            if (hasMethod && hasId) {
+                // Server-initiated request. With read-only tools and pre-approved MCP calls the
+                // observer should not receive these; log so we notice if that assumption breaks.
+                log.info("[{}] unhandled server request '{}' (ignored)", label,
+                        node.get("method").asText());
+                return;
+            }
+
+            if (hasMethod) {
+                // Notification.
+                if (onNotification != null) {
+                    try {
+                        onNotification.accept(node);
+                    } catch (RuntimeException ex) {
+                        log.warn("[{}] notification handler threw: {}", label, ex.toString());
+                    }
+                }
+            }
+        } catch (Exception e) {
+            // A single bad message must never kill the reader.
+            log.debug("[{}] dispatch error: {}", label, e.toString());
+        }
+    }
+
+    private void stderrLoop() {
+        try (BufferedReader r = new BufferedReader(
+                new InputStreamReader(process.getErrorStream(), StandardCharsets.UTF_8))) {
+            String line;
+            while ((line = r.readLine()) != null) {
+                if (!line.isBlank()) log.debug("[{}] stderr: {}", label, line);
+            }
+        } catch (Exception ignored) {
+            // process gone; readLoop handles the fatal path.
+        }
+    }
+
+    private void fireFatal(String reason) {
+        if (fatalFired.compareAndSet(false, true) && onFatal != null) {
+            try {
+                onFatal.accept(reason);
+            } catch (RuntimeException ex) {
+                log.warn("[{}] onFatal handler threw: {}", label, ex.toString());
+            }
+        }
+    }
+
+    private static String truncate(String s) {
+        return s.length() <= 200 ? s : s.substring(0, 200) + "…";
+    }
+
+    /** Carries a JSON-RPC error payload from a failed request. */
+    public static final class RpcException extends RuntimeException {
+        public final transient JsonNode error;
+
+        RpcException(JsonNode error) {
+            super(error != null && error.has("message") ? error.get("message").asText() : "app-server error");
+            this.error = error;
+        }
+    }
+
+    /** Small helper for callers building params without importing Jackson directly. */
+    public static ObjectNode obj() {
+        return MAPPER.createObjectNode();
+    }
+
+    /** Build a single {@code {type:"text", text:...}} user-input array for turn/start & turn/steer. */
+    public static com.fasterxml.jackson.databind.node.ArrayNode textInput(String text) {
+        com.fasterxml.jackson.databind.node.ArrayNode arr = MAPPER.createArrayNode();
+        ObjectNode item = arr.addObject();
+        item.put("type", "text");
+        item.put("text", text == null ? "" : text);
+        return arr;
+    }
+
+    // Reserved for callers that want to attach a mapper-based handler without exposing MAPPER.
+    @SuppressWarnings("unused")
+    private BiConsumer<String, JsonNode> reserved;
+}
