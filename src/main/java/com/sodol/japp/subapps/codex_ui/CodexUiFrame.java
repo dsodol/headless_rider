@@ -195,7 +195,7 @@ public class CodexUiFrame extends ContentFrame implements DS_SingleRowCfg {
     public String getTitle() {
         String name = chatName != null ? chatName : "Codex";
         String proj = projectName();
-        return proj.isEmpty() ? ("#" + displayNumber + " " + name) : (proj + " #" + displayNumber + " " + name);
+        return proj.isEmpty() ? ("[CX] #" + displayNumber + " " + name) : ("[CX] " + proj + " #" + displayNumber + " " + name);
     }
 
     /** Working-directory folder name, used as the project label in the title; "" if unknown. */

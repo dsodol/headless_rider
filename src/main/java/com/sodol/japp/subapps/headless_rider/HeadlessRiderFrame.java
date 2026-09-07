@@ -76,6 +76,11 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
                 TaskListExtension.create()
         ));
         options.set(HtmlRenderer.ESCAPE_HTML, true);
+        // Chat/LLM text uses single newlines as meaningful line breaks (e.g. stacked
+        // list items like "(i)/(ii)/(iii)"). CommonMark's default soft break renders a
+        // bare "\n" that the browser collapses to a space, flattening such text into one
+        // line. Emit <br> instead (GitHub-comment "breaks: true" behavior).
+        options.set(HtmlRenderer.SOFT_BREAK, "<br />\n");
         mdParser = Parser.builder(options).build();
         mdRenderer = HtmlRenderer.builder(options).build();
     }
