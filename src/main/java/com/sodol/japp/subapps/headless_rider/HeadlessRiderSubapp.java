@@ -26,7 +26,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
-public class HeadlessRiderSubapp extends Subapp implements DS_SingleRowCfg, SessionNotifier {
+public class HeadlessRiderSubapp extends Subapp implements DS_SingleRowCfg, SessionNotifier, McpSessionProvider {
     private static final Logger log = LoggerFactory.getLogger(MethodHandles.lookup().lookupClass());
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
@@ -204,6 +204,8 @@ public class HeadlessRiderSubapp extends Subapp implements DS_SingleRowCfg, Sess
 
         McpContext ctx = mcpServer.getOrCreateContext(sessionId);
         HeadlessRiderTools.registerTools(ctx, registry, app.getDisplay());
+        com.sodol.japp.subapps.elog_editor.ElogHighlightRowTool.register(
+                ctx, registry, app, "headless_rider:" + sessionId);
 
         // Mount the per-session channel poll endpoint (/<uuid>/channel) on the same
         // HTTP server. Harmless for HR-frame sessions (nothing polls it); used by the
@@ -804,6 +806,20 @@ public class HeadlessRiderSubapp extends Subapp implements DS_SingleRowCfg, Sess
     /** Push a message into a session's channel (app -> Claude Code). Safe from any thread. */
     public void pushChannelMessage(String sessionId, String content, Map<String, String> meta) {
         channelHub.push(sessionId, content, meta);
+    }
+
+    @Override
+    public List<McpSessionProvider.Session> listMcpSessions() {
+        List<McpSessionProvider.Session> sessions = new ArrayList<>();
+        for (var entry : openFrames.entrySet()) {
+            if (!entry.getValue().isDisposed()) sessions.add(new McpSessionProvider.Session(
+                    "headless_rider:" + entry.getKey(), "HR: " + entry.getValue().getTitle()));
+        }
+        for (var entry : openCcFrames.entrySet()) {
+            if (!entry.getValue().isDisposed()) sessions.add(new McpSessionProvider.Session(
+                    "headless_rider:" + entry.getKey(), "Claude Code: " + entry.getValue().getTitle()));
+        }
+        return sessions;
     }
 
     // ---- SessionNotifier: let other subapps (e.g. the TinyMCE editor) notify a CC session ----

@@ -9,6 +9,7 @@ import com.sodol.infra.SandboxRegistryRealPaths;
 import com.sodol.japp.core.App;
 import com.sodol.japp.core.ContentFrame;
 import com.sodol.japp.core.Globals;
+import com.sodol.japp.core.McpSessionProvider;
 import com.sodol.japp.core.PanelName;
 import com.sodol.japp.core.Subapp;
 import com.sodol.japp.core.cfg.DS_Label;
@@ -43,7 +44,7 @@ import java.util.UUID;
  *
  * <p>Runs on its own MCP port so both subapps can be enabled in one app without a clash.</p>
  */
-public class CodexUiSubapp extends Subapp implements DS_SingleRowCfg {
+public class CodexUiSubapp extends Subapp implements DS_SingleRowCfg, McpSessionProvider {
     private static final Logger log = LoggerFactory.getLogger(MethodHandles.lookup().lookupClass());
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
@@ -187,8 +188,20 @@ public class CodexUiSubapp extends Subapp implements DS_SingleRowCfg {
         McpContext ctx = mcpServer.getOrCreateContext(sessionId);
         // No Display: Codex has no permission-prompt tool; approvals happen in its TUI.
         HeadlessRiderTools.registerTools(ctx, registry, null);
+        com.sodol.japp.subapps.elog_editor.ElogHighlightRowTool.register(
+                ctx, registry, app, "codex_ui:" + sessionId);
 
         log.info("Created MCP context for session {} with {} roots", sessionId, allRoots.size());
+    }
+
+    @Override
+    public List<McpSessionProvider.Session> listMcpSessions() {
+        List<McpSessionProvider.Session> sessions = new ArrayList<>();
+        for (var entry : openFrames.entrySet()) {
+            if (!entry.getValue().isDisposed()) sessions.add(new McpSessionProvider.Session(
+                    "codex_ui:" + entry.getKey(), "Codex: " + entry.getValue().getTitle()));
+        }
+        return sessions;
     }
 
     public int getMcpPort() {
