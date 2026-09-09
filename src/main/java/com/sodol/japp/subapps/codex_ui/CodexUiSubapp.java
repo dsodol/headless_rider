@@ -52,6 +52,8 @@ public class CodexUiSubapp extends Subapp implements DS_SingleRowCfg, McpSession
     static final String SESSION_KIND = "codex_ui";
 
     private static final String CHATS_DIR = "data_runtime/codex_ui_chats";
+    // Scan cache for Codex's own sessions folder; lives beside the chat DB it is listed with.
+    private static final String ROLLOUT_CACHE_FILE = "codex_rollout_cache.json";
 
     private final Map<String, CodexUiFrame> openFrames = new HashMap<>();
     // Codex session ids claimed by live frames this run (arbitrates rollout discovery).
@@ -72,6 +74,7 @@ public class CodexUiSubapp extends Subapp implements DS_SingleRowCfg, McpSession
     private MenuItem menuItem;
     private MenuItem removeDirMenuItem;
     private SessionIndex sessionIndex;
+    private CodexRolloutIndex rolloutIndex;
     private Path chatsDirResolved;
     private final CodexSessionListFrame sessionListFrame;
     private McpServerBackend mcpServer;
@@ -139,7 +142,9 @@ public class CodexUiSubapp extends Subapp implements DS_SingleRowCfg, McpSession
 
         sessionIndex = new SessionIndex(getChatsDir());
         sessionIndex.load();
+        rolloutIndex = new CodexRolloutIndex(getChatsDir().resolve(ROLLOUT_CACHE_FILE));
         sessionListFrame.refresh();
+        sessionListFrame.rescanExternal();
 
         startMcpServer();
 
@@ -416,6 +421,110 @@ public class CodexUiSubapp extends Subapp implements DS_SingleRowCfg, McpSession
                 log.warn("Failed to delete session file: {}", file, e);
             }
         }
+    }
+
+    // =========================================================================
+    // External Codex sessions (rollouts this app did not create)
+    // =========================================================================
+
+    /**
+     * The Codex session ids already adopted into the chat DB. Costs one small header read per
+     * indexed session: our own session files are a header plus a marker line, unlike Codex's
+     * rollouts.
+     */
+    public Set<String> adoptedCodexIds() {
+        Set<String> ids = new HashSet<>();
+        if (sessionIndex == null) return ids;
+        // Copied because this runs on the scan worker while the UI may be adding sessions.
+        for (SessionIndex.SessionEntry entry : new ArrayList<>(sessionIndex.getSessions())) {
+            String id = readCodexSessionId(entry);
+            if (id != null) ids.add(id);
+        }
+        return ids;
+    }
+
+    /**
+     * Codex's own sessions that are not in our chat DB, newest first. Walks and parses the
+     * rollout tree (cached after the first pass), so callers must run it off the UI thread.
+     */
+    public List<CodexTranscriptReader.RolloutInfo> listExternalRollouts() {
+        if (rolloutIndex == null) return List.of();
+        Set<String> adopted = adoptedCodexIds();
+        List<CodexTranscriptReader.RolloutInfo> out = new ArrayList<>();
+        for (CodexTranscriptReader.RolloutInfo info : rolloutIndex.list(resolvedCodexHome())) {
+            if (!adopted.contains(info.sessionId())) out.add(info);
+        }
+        return out;
+    }
+
+    /** Drop the rollout scan cache so the next listing re-reads every session file. */
+    public void invalidateRolloutCache() {
+        if (rolloutIndex != null) rolloutIndex.invalidate();
+    }
+
+    /**
+     * Adopt an external rollout into the chat DB and open it as a live session.
+     *
+     * <p>Adoption writes a session file carrying the rollout's id as {@code codexSessionId},
+     * which is the single thing {@link CodexUiFrame} needs to launch {@code codex resume <id>}
+     * rather than a fresh thread. Everything downstream — transcript, export, rename, removal —
+     * then works unchanged, because it all reads that same header field.</p>
+     *
+     * @return the new chat-DB session id, or null when adoption failed
+     */
+    public String adoptAndOpen(CodexTranscriptReader.RolloutInfo info) {
+        String sessionId = adopt(info);
+        if (sessionId == null) return null;
+        sessionListFrame.refresh();
+        openSession(sessionId);
+        return sessionId;
+    }
+
+    private String adopt(CodexTranscriptReader.RolloutInfo info) {
+        if (sessionIndex == null || info == null) return null;
+
+        String uuid = UUID.randomUUID().toString();
+        String wd = info.cwd();
+        String chatName = adoptedChatName(info);
+        String createdAt = info.startedAt() != null && !info.startedAt().isEmpty()
+                ? info.startedAt()
+                : java.time.LocalDateTime.now().format(Globals.TIMESTAMP_FORMAT);
+
+        Path file;
+        try {
+            Path chatsDir = getChatsDir();
+            Files.createDirectories(chatsDir);
+            String stamp = java.time.LocalDateTime.now().format(Globals.FILENAME_TIMESTAMP_FORMAT);
+            file = chatsDir.resolve(stamp + "_" + uuid.replace('-', '_') + ".json");
+            ObjectNode header = MAPPER.createObjectNode()
+                    .put("sessionId", uuid)
+                    .put("chatName", chatName)
+                    .put("workingDirectory", wd)
+                    .put("createdAt", createdAt)
+                    .put("kind", SESSION_KIND)
+                    .put("codexSessionId", info.sessionId());
+            // The thread already has whatever tools it was started with; taking Codex's own
+            // shell away mid-conversation would be a surprise, so adopted sessions keep it.
+            header.put("disableShellTools", false);
+            Files.writeString(file, MAPPER.writeValueAsString(header) + "\n", StandardCharsets.UTF_8);
+        } catch (Exception e) {
+            log.error("Failed to write session file adopting Codex session {}", info.sessionId(), e);
+            return null;
+        }
+
+        sessionIndex.addSession(uuid, chatName, wd, createdAt, file.getFileName().toString(),
+                null, null, null, SESSION_KIND);
+        log.info("Adopted Codex session {} ({}) as '{}' (uuid={})",
+                info.sessionId(), info.file(), chatName, uuid);
+        return uuid;
+    }
+
+    /** Name an adopted session after its first user message, falling back to its start time. */
+    private static String adoptedChatName(CodexTranscriptReader.RolloutInfo info) {
+        String title = info.title();
+        if (title != null && !title.isBlank()) return title;
+        String started = info.startedAt();
+        return (started == null || started.isEmpty()) ? "Codex session" : "Codex " + started;
     }
 
     // =========================================================================

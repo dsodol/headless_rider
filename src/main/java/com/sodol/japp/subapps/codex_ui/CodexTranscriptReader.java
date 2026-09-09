@@ -73,6 +73,13 @@ public final class CodexTranscriptReader {
     /** A newly-discovered rollout: the file and the session id Codex assigned. */
     public record Discovered(Path file, String sessionId) {}
 
+    /**
+     * A rollout on disk, summarised for the sessions list: what Codex calls it, where it ran,
+     * when it started, and a title lifted from its first user message ({@code null} when the
+     * session never got one).
+     */
+    public record RolloutInfo(Path file, String sessionId, String cwd, String startedAt, String title) {}
+
     // =========================================================================
     // Location
     // =========================================================================
@@ -196,6 +203,117 @@ public final class CodexTranscriptReader {
             log.debug("Not a readable rollout (yet): {} ({})", file, e.toString());
             return null;
         }
+    }
+
+    // =========================================================================
+    // Listing (every rollout, not just this app's own)
+    // =========================================================================
+
+    // How far past line 0 to look for the first user message before giving up on a title.
+    private static final int TITLE_SCAN_LINES = 200;
+    private static final int TITLE_MAX_CHARS = 70;
+    private static final java.util.regex.Pattern UUID_TAIL = java.util.regex.Pattern.compile(
+            "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$");
+    private static final java.util.regex.Pattern NAME_STAMP =
+            java.util.regex.Pattern.compile("^(\\d{4}-\\d{2}-\\d{2})T(\\d{2})-(\\d{2})-(\\d{2})$");
+
+    /**
+     * Every rollout file under the sessions tree, newest first. Unlike {@link #snapshotRecent}
+     * this walks all date folders, so it is the expensive one — the caller is expected to run
+     * it off the UI thread.
+     */
+    public static List<Path> listRolloutFiles(Path codexHome) {
+        Path root = sessionsRoot(codexHome);
+        if (!Files.isDirectory(root)) return List.of();
+        try (Stream<Path> walk = Files.walk(root, 4)) {
+            List<Path> files = new ArrayList<>(walk.filter(CodexTranscriptReader::isRollout).toList());
+            files.sort(Comparator.comparing((Path p) -> p.getFileName().toString()).reversed());
+            return files;
+        } catch (IOException e) {
+            log.warn("Failed to list rollouts under {}", root, e);
+            return List.of();
+        }
+    }
+
+    /**
+     * Summarise one rollout in a single pass: id and cwd from {@code session_meta} (line 0),
+     * start time from the file name, title from the first genuine user message. Stops at that
+     * message or after {@link #TITLE_SCAN_LINES} lines. Line 0 alone can be hundreds of KB, so
+     * callers should cache the result rather than rescan (see {@link CodexRolloutIndex}).
+     *
+     * @return null when the file has no readable {@code session_meta} — a half-written rollout
+     *         or something that merely looks like one.
+     */
+    public static RolloutInfo scan(Path file) {
+        String name = file.getFileName().toString();
+        String id = sessionIdFromName(name);
+        String startedAt = startedAtFromName(name);
+        String cwd = null;
+        String title = null;
+
+        try (BufferedReader r = Files.newBufferedReader(file, StandardCharsets.UTF_8)) {
+            String first = r.readLine();
+            if (first == null || first.isBlank()) return null;
+            JsonNode head = mapper.readTree(first);
+            if (!"session_meta".equals(head.path("type").asText(""))) return null;
+            JsonNode meta = head.path("payload");
+            cwd = meta.path("cwd").asText("");
+            String metaId = meta.path("id").asText(null);
+            if (metaId != null && !metaId.isEmpty()) id = metaId;
+
+            String line;
+            int scanned = 0;
+            while (title == null && scanned++ < TITLE_SCAN_LINES && (line = r.readLine()) != null) {
+                JsonNode node = tryParse(line);
+                if (node == null) continue;
+                if (!"response_item".equals(node.path("type").asText(""))) continue;
+                JsonNode p = node.path("payload");
+                if (!"message".equals(p.path("type").asText(""))) continue;
+                if (!"user".equals(p.path("role").asText(""))) continue;
+                String text = textOf(p.path("content"));
+                if (text.isBlank() || isInjectedContext(text)) continue;
+                title = firstLine(text);
+            }
+        } catch (Exception e) {
+            log.debug("Could not scan rollout {}: {}", file, e.toString());
+            return null;
+        }
+
+        if (cwd.isEmpty() || id == null || id.isEmpty()) return null;
+        return new RolloutInfo(file, id, cwd, startedAt, title);
+    }
+
+    /** The session id embedded in {@code rollout-<stamp>-<uuid>.jsonl}, or null. */
+    private static String sessionIdFromName(String fileName) {
+        String core = stripRolloutName(fileName);
+        if (core == null || core.length() < 37) return null;
+        String tail = core.substring(core.length() - 36);
+        return UUID_TAIL.matcher(tail).matches() ? tail : null;
+    }
+
+    /** Launch time from the file name as "yyyy-MM-dd HH:mm:ss"; the raw text if it doesn't fit. */
+    private static String startedAtFromName(String fileName) {
+        String core = stripRolloutName(fileName);
+        if (core == null) return "";
+        String stamp = core.length() > 37 ? core.substring(0, core.length() - 37) : core;
+        var m = NAME_STAMP.matcher(stamp);
+        if (!m.matches()) return stamp;
+        return m.group(1) + " " + m.group(2) + ":" + m.group(3) + ":" + m.group(4);
+    }
+
+    private static String stripRolloutName(String fileName) {
+        if (!fileName.startsWith(ROLLOUT_PREFIX) || !fileName.endsWith(ROLLOUT_SUFFIX)) return null;
+        return fileName.substring(ROLLOUT_PREFIX.length(), fileName.length() - ROLLOUT_SUFFIX.length());
+    }
+
+    /** First non-blank line of a message, capped, for use as a list label. */
+    private static String firstLine(String text) {
+        for (String line : text.strip().split("\n")) {
+            String s = line.strip();
+            if (s.isEmpty()) continue;
+            return s.length() > TITLE_MAX_CHARS ? s.substring(0, TITLE_MAX_CHARS) + "..." : s;
+        }
+        return null;
     }
 
     // =========================================================================

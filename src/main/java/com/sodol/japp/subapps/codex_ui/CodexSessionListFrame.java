@@ -59,6 +59,17 @@ public class CodexSessionListFrame extends SingletonFrame {
     private String savedTopKey;
     private boolean initialBuildDone;
 
+    // Codex's own sessions that are not in our chat DB, shown alongside ours so the frame lists
+    // what actually exists on disk. Refilled off-thread by rescanExternal(); read on the UI
+    // thread by buildTree().
+    private List<CodexTranscriptReader.RolloutInfo> externalRollouts = new ArrayList<>();
+    private boolean showExternal = true;
+    private volatile boolean scanning;
+
+    // A rollout touched this recently is probably open in another Codex process. Resuming it
+    // would put two writers on one append-only file, so we ask first.
+    private static final long ACTIVE_ROLLOUT_WINDOW_MS = 60_000;
+
     public CodexSessionListFrame(CodexUiSubapp subapp) {
         super(subapp);
         this.subapp = subapp;
@@ -108,6 +119,10 @@ public class CodexSessionListFrame extends SingletonFrame {
             if (selection.length == 0) return;
 
             TreeItem item = selection[0];
+            if (item.getData("rollout") instanceof CodexTranscriptReader.RolloutInfo info) {
+                openExternalRollout(info);
+                return;
+            }
             String sessionId = (String) item.getData("sessionId");
             if (sessionId == null) return;
 
@@ -127,6 +142,22 @@ public class CodexSessionListFrame extends SingletonFrame {
 
             String sessionId = item != null ? (String) item.getData("sessionId") : null;
             String dir = item != null ? (String) item.getData("dir") : null;
+            CodexTranscriptReader.RolloutInfo rollout =
+                    item != null && item.getData("rollout") instanceof CodexTranscriptReader.RolloutInfo r
+                            ? r : null;
+
+            // "Open as Live Session" — external rollouts; adopts into the chat DB, then resumes.
+            if (rollout != null) {
+                MenuItem adoptItem = new MenuItem(menu, SWT.PUSH);
+                adoptItem.setText("Open as Live Session");
+                adoptItem.addListener(SWT.Selection, ev -> openExternalRollout(rollout));
+
+                MenuItem idItem = new MenuItem(menu, SWT.PUSH);
+                idItem.setText("Codex id: " + rollout.sessionId());
+                idItem.setEnabled(false);
+
+                new MenuItem(menu, SWT.SEPARATOR);
+            }
 
             // "Open" — session items
             if (sessionId != null) {
@@ -211,7 +242,7 @@ public class CodexSessionListFrame extends SingletonFrame {
             Path defaultDir = null;
             if (dir != null) {
                 defaultDir = Path.of(dir);
-            } else if (sessionId != null && item.getParentItem() != null) {
+            } else if ((sessionId != null || rollout != null) && item.getParentItem() != null) {
                 String parentDir = (String) item.getParentItem().getData("dir");
                 if (parentDir != null) {
                     defaultDir = Path.of(parentDir);
@@ -251,6 +282,29 @@ public class CodexSessionListFrame extends SingletonFrame {
                 removeMultiItem.setText("Remove Multiple Sessions...");
                 removeMultiItem.addListener(SWT.Selection, ev -> openRemoveMultipleDialog(removalDir));
             }
+
+            // Codex's own sessions folder — listing controls, always available.
+            new MenuItem(menu, SWT.SEPARATOR);
+
+            MenuItem showExternalItem = new MenuItem(menu, SWT.CHECK);
+            showExternalItem.setText("Show Codex Sessions Not in Chat DB");
+            showExternalItem.setSelection(showExternal);
+            showExternalItem.addListener(SWT.Selection, ev -> {
+                showExternal = showExternalItem.getSelection();
+                if (showExternal && externalRollouts.isEmpty()) {
+                    rescanExternal();
+                } else {
+                    refresh();
+                }
+            });
+
+            MenuItem rescanItem = new MenuItem(menu, SWT.PUSH);
+            rescanItem.setText(scanning ? "Scanning Codex Sessions..." : "Rescan Codex Sessions");
+            rescanItem.setEnabled(!scanning);
+            rescanItem.addListener(SWT.Selection, ev -> {
+                subapp.invalidateRolloutCache();
+                rescanExternal();
+            });
         });
     }
 
@@ -387,6 +441,22 @@ public class CodexSessionListFrame extends SingletonFrame {
             byDir.computeIfAbsent(entry.workingDirectory, k -> new ArrayList<>()).add(entry);
         }
 
+        // External rollouts group under an existing project node when their cwd matches one
+        // (Codex records its own spelling of the path, so compare normalized), otherwise they
+        // introduce a project node of their own.
+        Map<String, List<CodexTranscriptReader.RolloutInfo>> externalByDir = new LinkedHashMap<>();
+        if (showExternal && !externalRollouts.isEmpty()) {
+            Map<String, String> canonical = new LinkedHashMap<>();
+            for (String dir : byDir.keySet()) {
+                canonical.put(dirKey(dir), dir);
+            }
+            for (CodexTranscriptReader.RolloutInfo info : externalRollouts) {
+                String key = canonical.computeIfAbsent(dirKey(info.cwd()), k -> info.cwd());
+                byDir.computeIfAbsent(key, k -> new ArrayList<>());
+                externalByDir.computeIfAbsent(key, k -> new ArrayList<>()).add(info);
+            }
+        }
+
         List<String> dirs = new ArrayList<>(byDir.keySet());
         if (dirs.isEmpty()) return;
 
@@ -437,6 +507,120 @@ public class CodexSessionListFrame extends SingletonFrame {
                 sessionItem.setData("chatName", session.chatName);
                 sessionItem.setData("nodeKey", "session:" + session.sessionId);
             }
+
+            for (CodexTranscriptReader.RolloutInfo info : externalByDir.getOrDefault(dir, List.of())) {
+                TreeItem rolloutItem = new TreeItem(parent, SWT.NONE);
+                rolloutItem.setText("[ext]  " + externalLabel(info));
+                rolloutItem.setData("rollout", info);
+                rolloutItem.setData("nodeKey", "rollout:" + info.sessionId());
+            }
+        }
+    }
+
+    /** Case- and separator-insensitive project key, for matching Codex's cwd against ours. */
+    private static String dirKey(String dir) {
+        if (dir == null) return "";
+        try {
+            return Path.of(dir).toAbsolutePath().normalize().toString().toLowerCase();
+        } catch (Exception e) {
+            return dir.toLowerCase();
+        }
+    }
+
+    /** Tree label for a rollout we have not adopted: its first message, then when it started. */
+    private static String externalLabel(CodexTranscriptReader.RolloutInfo info) {
+        String title = info.title() != null && !info.title().isBlank()
+                ? info.title() : "(no messages)";
+        return title + "    " + info.startedAt();
+    }
+
+    // =========================================================================
+    // External Codex sessions
+    // =========================================================================
+
+    /**
+     * Re-read Codex's own sessions folder on a background thread and rebuild the tree when it
+     * finishes. The scan opens every rollout's {@code session_meta} line, which can be hundreds
+     * of KB apiece, so it must never run on the SWT thread. A scan already in flight wins; a
+     * second request is dropped rather than queued.
+     */
+    public void rescanExternal() {
+        if (scanning || tree == null || tree.isDisposed()) return;
+        // Grabbed here, on the UI thread: getDisplay() throws once the widget is disposed, and
+        // the worker must still be able to clear the in-flight flag if that happens mid-scan.
+        final org.eclipse.swt.widgets.Display display = getDisplay();
+        scanning = true;
+        Thread worker = new Thread(() -> {
+            List<CodexTranscriptReader.RolloutInfo> found;
+            try {
+                found = subapp.listExternalRollouts();
+            } catch (Exception e) {
+                log.error("Failed to scan Codex sessions folder", e);
+                found = List.of();
+            }
+            final List<CodexTranscriptReader.RolloutInfo> result = found;
+            if (display.isDisposed()) {
+                scanning = false;
+                return;
+            }
+            display.asyncExec(() -> {
+                scanning = false;
+                if (isDisposed()) return;
+                externalRollouts = result;
+                log.info("Codex sessions folder: {} session(s) not in the chat DB", result.size());
+                refresh();
+            });
+        }, "codex-rollout-scan");
+        worker.setDaemon(true);
+        worker.start();
+    }
+
+    /**
+     * Adopt an external rollout and open it as a live session, after checking the two things
+     * that make resuming it a bad idea: a working directory that no longer exists, and a file
+     * that looks like it is being written by another Codex process right now.
+     */
+    private void openExternalRollout(CodexTranscriptReader.RolloutInfo info) {
+        boolean cwdExists;
+        try {
+            cwdExists = Files.isDirectory(Path.of(info.cwd()));
+        } catch (Exception e) {
+            cwdExists = false;
+        }
+        if (!cwdExists) {
+            org.eclipse.swt.widgets.MessageBox mb = new org.eclipse.swt.widgets.MessageBox(
+                    getShell(), SWT.ICON_WARNING | SWT.OK);
+            mb.setText("Open Codex Session");
+            mb.setMessage("This session's working directory no longer exists:\n" + info.cwd()
+                    + "\n\nCodex cannot be resumed there.");
+            mb.open();
+            return;
+        }
+
+        if (recentlyModified(info.file())) {
+            org.eclipse.swt.widgets.MessageBox mb = new org.eclipse.swt.widgets.MessageBox(
+                    getShell(), SWT.ICON_WARNING | SWT.OK | SWT.CANCEL);
+            mb.setText("Session May Be Active");
+            mb.setMessage("This session was written to in the last minute, so it is probably open"
+                    + " in another Codex process.\n\nResuming it here would give one transcript"
+                    + " file two writers. Open it anyway?");
+            if (mb.open() != SWT.OK) return;
+        }
+
+        if (subapp.adoptAndOpen(info) == null) return;
+
+        // It is ours now: drop it from the external list so it stops appearing twice.
+        externalRollouts = new ArrayList<>(externalRollouts);
+        externalRollouts.remove(info);
+        refresh();
+    }
+
+    private static boolean recentlyModified(Path file) {
+        try {
+            long age = System.currentTimeMillis() - Files.getLastModifiedTime(file).toMillis();
+            return age >= 0 && age < ACTIVE_ROLLOUT_WINDOW_MS;
+        } catch (Exception e) {
+            return false;
         }
     }
 
@@ -521,6 +705,7 @@ public class CodexSessionListFrame extends SingletonFrame {
         ArrayNode collapsed = node.putArray("collapsed");
         for (String key : collapsedKeys) collapsed.add(key);
         if (savedTopKey != null) node.put("topKey", savedTopKey);
+        node.put("showExternal", showExternal);
         return node;
     }
 
@@ -533,6 +718,7 @@ public class CodexSessionListFrame extends SingletonFrame {
             for (JsonNode key : collapsed) collapsedKeys.add(key.asText());
         }
         savedTopKey = suffix.path("topKey").asText(null);
+        showExternal = suffix.path("showExternal").asBoolean(showExternal);
         initialBuildDone = true;
         if (tree != null && !tree.isDisposed() && tree.getItemCount() > 0) {
             applyStateToTree();
