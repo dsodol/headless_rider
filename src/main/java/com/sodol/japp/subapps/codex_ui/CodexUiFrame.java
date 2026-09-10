@@ -14,7 +14,7 @@ import com.sodol.japp.core.swt.DS_SashForm;
 import com.sodol.japp.shared.Blurb;
 import com.sodol.japp.shared.BlurbDialog;
 import com.sodol.japp.shared.BlurbStore;
-import com.sodol.japp.shared.PathOrder;
+import com.sodol.japp.shared.TrackedFilesPanel;
 import com.sodol.japp.subapps.default_subapp.snippets.SnippetsFrame;
 import com.sodol.japp.subapps.headless_rider.CcTranscriptReader;
 import com.sodol.japp.subapps.headless_rider.ChatInputAreaWithAttachments;
@@ -30,7 +30,6 @@ import org.eclipse.swt.widgets.Button;
 import org.eclipse.swt.widgets.Combo;
 import org.eclipse.swt.widgets.Composite;
 import org.eclipse.swt.widgets.DirectoryDialog;
-import org.eclipse.swt.widgets.FileDialog;
 import org.eclipse.swt.widgets.Label;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -62,7 +61,8 @@ import java.util.function.Consumer;
  * <p>The one structural difference: Codex does not accept a caller-chosen session id. The
  * frame's {@code frameUuid} keys the chat DB and the MCP context; the id Codex assigns is
  * discovered after launch by watching the sessions folder for the new rollout and stored in
- * the session header as {@code codexSessionId}. Reopening runs {@code codex resume <id>}.</p>
+ * the session header as {@code codexSessionId}. A live watcher follows prompt-edit forks and
+ * updates that id, so the transcript and {@code codex resume <id>} follow the current branch.</p>
  */
 public class CodexUiFrame extends ContentFrame implements DS_SingleRowCfg {
     private static final Logger log = LoggerFactory.getLogger(MethodHandles.lookup().lookupClass());
@@ -104,9 +104,9 @@ public class CodexUiFrame extends ContentFrame implements DS_SingleRowCfg {
     // Drop Codex's built-in shell tools (features.shell_tool / features.unified_exec) so the
     // model works through the hr-mcp tools only. Default on; header field; next-resume.
     private boolean disableShellTools = true;
-    // Per-session "tracked files" (Tracked files tab). Pure UI state, live at once.
-    private List<String> trackedFiles = new ArrayList<>();
-    // The session id Codex assigned (learned after the first launch); null until discovered.
+    // Only retained long enough to import an old session's flat list into the shared library.
+    private JsonNode legacyTrackedFiles;
+    // The current Codex thread: learned at launch, then updated when the TUI forks it.
     private volatile String codexSessionId;
 
     private Path sessionFile;
@@ -114,7 +114,7 @@ public class CodexUiFrame extends ContentFrame implements DS_SingleRowCfg {
     private Path mcpConfigFile;
     private TerminalControl terminal;
     private org.eclipse.swt.widgets.List dirList;
-    private org.eclipse.swt.widgets.List trackedList;
+    private TrackedFilesPanel trackedFilesPanel;
     private List<String> defaultMcpDirsToSeed;
 
     // Transcript tab — the shared TranscriptView tails Codex's rollout; this frame supplies
@@ -158,7 +158,8 @@ public class CodexUiFrame extends ContentFrame implements DS_SingleRowCfg {
     // Properties launch summary.
     private org.eclipse.swt.widgets.Text infoText;
     private String propertiesInfo;
-    private Thread sessionIdWaiter;
+    private volatile Thread sessionIdWatcher;
+    private volatile boolean sessionWatchStopped;
     // Daemon worker that performs the off-UI-thread session open (I/O + process spawn).
     private Thread sessionOpenWorker;
 
@@ -231,6 +232,10 @@ public class CodexUiFrame extends ContentFrame implements DS_SingleRowCfg {
         loadingLabel.setText("Starting session...");
         layout(true, true);
 
+        addDisposeListener(e -> {
+            stopSessionIdWatcher();
+            if (sessionOpenWorker != null) sessionOpenWorker.interrupt();
+        });
         startSessionOpen(wd, loading);
     }
 
@@ -295,11 +300,9 @@ public class CodexUiFrame extends ContentFrame implements DS_SingleRowCfg {
 
                 // ---- spawn the process off the UI thread ----
                 if (isDisposed() || terminal == null || terminal.isDisposed()) return;
-                // Snapshot the sessions folder right before the spawn so the waiter can tell
-                // the new rollout from pre-existing ones.
+                // Snapshot on resume too: old forks must never redirect a reopened session.
                 final Path codexHome = subapp().resolvedCodexHome();
-                final Set<Path> before = codexSessionId == null
-                        ? CodexTranscriptReader.snapshotRecent(codexHome) : Set.of();
+                final Set<Path> before = CodexTranscriptReader.snapshotRecent(codexHome);
                 log.info("Codex UI #{} executing: {}", displayNumber, command);
                 terminal.start();
 
@@ -308,8 +311,8 @@ public class CodexUiFrame extends ContentFrame implements DS_SingleRowCfg {
                     appendLaunchMarker();
                 }
 
-                if (!isDisposed() && codexSessionId == null) {
-                    startSessionIdWaiter(codexHome, before, wd);
+                if (!isDisposed() && !sessionWatchStopped) {
+                    startSessionIdWatcher(codexHome, before, wd);
                 }
             } catch (Throwable e) {
                 log.error("Codex UI #{} session open failed", displayNumber, e);
@@ -391,62 +394,12 @@ public class CodexUiFrame extends ContentFrame implements DS_SingleRowCfg {
             }
         });
 
-        // Tracked files — double-click an entry to insert "re-read <path>" into the input box.
-        CTabItem trackedTab = new CTabItem(tabFolder, SWT.NONE);
-        trackedTab.setText("Tracked files");
-        Composite trackedPanel = new Composite(tabFolder, SWT.NONE);
-        trackedTab.setControl(trackedPanel);
-        GridLayout trackedLayout = new GridLayout(2, false);
-        trackedLayout.marginWidth = 8;
-        trackedLayout.marginHeight = 8;
-        trackedPanel.setLayout(trackedLayout);
-
-        trackedList = new org.eclipse.swt.widgets.List(trackedPanel,
-                SWT.BORDER | SWT.V_SCROLL | SWT.MULTI);
-        trackedList.setLayoutData(new GridData(SWT.FILL, SWT.FILL, true, true));
-        trackedList.addListener(SWT.DefaultSelection, e -> insertReReadForSelection());
-
-        Composite trackedButtons = new Composite(trackedPanel, SWT.NONE);
-        trackedButtons.setLayout(new GridLayout(1, true));
-        trackedButtons.setLayoutData(new GridData(SWT.LEFT, SWT.TOP, false, false));
-
-        Button addTrackedButton = new Button(trackedButtons, SWT.PUSH);
-        addTrackedButton.setText("Add...");
-        addTrackedButton.setLayoutData(new GridData(SWT.FILL, SWT.TOP, true, false));
-        addTrackedButton.addListener(SWT.Selection, e -> {
-            FileDialog fd = new FileDialog(getShell(), SWT.OPEN | SWT.MULTI);
-            fd.setText("Add tracked files");
-            if (fd.open() == null) return;
-            String filterPath = fd.getFilterPath();
-            for (String name : fd.getFileNames()) {
-                String path = Path.of(filterPath, name).toString();
-                if (!trackedFiles.contains(path)) {
-                    trackedFiles.add(path);
-                }
-            }
-            refreshTrackedList();
-            saveTrackedFiles();
-        });
-
-        Button removeTrackedButton = new Button(trackedButtons, SWT.PUSH);
-        removeTrackedButton.setText("Remove");
-        removeTrackedButton.setLayoutData(new GridData(SWT.FILL, SWT.TOP, true, false));
-        removeTrackedButton.addListener(SWT.Selection, e -> {
-            int[] selection = trackedList.getSelectionIndices();
-            if (selection.length == 0) return;
-            for (int i = selection.length - 1; i >= 0; i--) {
-                trackedFiles.remove(selection[i]);
-                trackedList.remove(selection[i]);
-            }
-            saveTrackedFiles();
-        });
-
-        Button reReadTrackedButton = new Button(trackedButtons, SWT.PUSH);
-        reReadTrackedButton.setText("Re-read selected");
-        reReadTrackedButton.setLayoutData(new GridData(SWT.FILL, SWT.TOP, true, false));
-        reReadTrackedButton.addListener(SWT.Selection, e -> insertReReadForSelection());
-
-        refreshTrackedList();
+        trackedFilesPanel = new TrackedFilesPanel(tabFolder, getApp(),
+                getClass().getName() + ":" + frameUuid, getTitle() + " files", false,
+                () -> inputArea == null || inputArea.isDisposed() ? null : inputArea.getInputText(),
+                legacyTrackedFiles);
+        transcriptView.setTrackedFiles(trackedFilesPanel::getTrackedPaths);
+        legacyTrackedFiles = null;
 
         // Properties tab.
         CTabItem propsTab = new CTabItem(tabFolder, SWT.NONE);
@@ -641,26 +594,45 @@ public class CodexUiFrame extends ContentFrame implements DS_SingleRowCfg {
     // =========================================================================
 
     /**
-     * Poll (off the UI thread) for the rollout Codex writes for this launch: a file that was
-     * not in {@code before} and whose session_meta cwd matches ours. The subapp arbitrates
-     * claims so two frames launched seconds apart in the same directory never share one id.
-     * When found, record it in the header and show it in Properties; the Transcript tab then
-     * locates the file on its next tick.
+     * Discover the initial id, then keep following new CLI forks of the current thread.
+     * Matching uses forked_from_id as well as cwd, never simply the newest session in a
+     * directory. File scans stay off the UI thread; claiming, persistence and reload happen
+     * together on the UI thread. A resumed session needs the same watcher as a new launch.
      */
-    private void startSessionIdWaiter(Path codexHome, Set<Path> before, Path cwd) {
+    private void startSessionIdWatcher(Path codexHome, Set<Path> before, Path cwd) {
+        if (sessionWatchStopped) return;
         final Set<Path> seen = new HashSet<>(before);
-        sessionIdWaiter = new Thread(() -> {
+        final CodexSessionFollower follower = new CodexSessionFollower(codexHome, before, cwd);
+        final org.eclipse.swt.widgets.Display display = getDisplay();
+        if (display == null || display.isDisposed()) return;
+        sessionIdWatcher = new Thread(() -> {
             long deadline = System.currentTimeMillis() + SESSION_ID_WAIT_TIMEOUT_MS;
-            CodexTranscriptReader.Discovered found = null;
-            while (System.currentTimeMillis() < deadline && !Thread.currentThread().isInterrupted()) {
-                CodexTranscriptReader.Discovered d = CodexTranscriptReader.findNew(codexHome, seen, cwd);
-                if (d != null) {
-                    if (subapp().claimCodexSession(d.sessionId())) {
-                        found = d;
-                        break;
+            while (!sessionWatchStopped && !Thread.currentThread().isInterrupted()
+                    && !display.isDisposed()) {
+                try {
+                    String previousId = codexSessionId;
+                    CodexTranscriptReader.Discovered found = previousId == null
+                            ? CodexTranscriptReader.findNew(codexHome, seen, cwd)
+                            : follower.findFork(previousId);
+                    if (found != null) {
+                        boolean[] adopted = {false};
+                        // Wait for the handoff so the next scan follows the newly accepted id.
+                        // Claiming here also avoids leaking a claim if the frame closes mid-scan.
+                        display.syncExec(() -> adopted[0] = onCodexSessionId(previousId, found));
+                        if (!adopted[0]) {
+                            seen.add(found.file());
+                            follower.ignore(found.sessionId());
+                        }
+                    } else if (previousId == null && System.currentTimeMillis() >= deadline) {
+                        log.warn("Codex UI #{}: no Codex rollout appeared within {} ms; session cannot be resumed later",
+                                displayNumber, SESSION_ID_WAIT_TIMEOUT_MS);
+                        display.asyncExec(() -> { if (!isDisposed()) renderSessionIdLine(); });
+                        return;
                     }
-                    seen.add(d.file()); // another frame's session; keep looking
-                    continue;
+                } catch (RuntimeException e) {
+                    if (sessionWatchStopped || Thread.currentThread().isInterrupted()
+                            || display.isDisposed()) return;
+                    log.warn("Codex UI #{}: session watch failed; retrying", displayNumber, e);
                 }
                 try {
                     Thread.sleep(SESSION_ID_POLL_INTERVAL_MS);
@@ -668,31 +640,35 @@ public class CodexUiFrame extends ContentFrame implements DS_SingleRowCfg {
                     return;
                 }
             }
-            if (found == null) {
-                log.warn("Codex UI #{}: no Codex rollout appeared within {} ms; session cannot be resumed later",
-                        displayNumber, SESSION_ID_WAIT_TIMEOUT_MS);
-                org.eclipse.swt.widgets.Display d0 = getDisplay();
-                if (d0 != null && !d0.isDisposed()) {
-                    d0.asyncExec(() -> { if (!isDisposed()) renderSessionIdLine(); });
-                }
-                return;
-            }
-            final CodexTranscriptReader.Discovered result = found;
-            log.info("Codex UI #{}: Codex session id {} ({})", displayNumber, result.sessionId(), result.file());
-            org.eclipse.swt.widgets.Display display = getDisplay();
-            if (display == null || display.isDisposed()) return;
-            display.asyncExec(() -> onCodexSessionId(result.sessionId()));
-        }, "codex-ui-session-id-waiter-" + displayNumber);
-        sessionIdWaiter.setDaemon(true);
-        sessionIdWaiter.start();
+        }, "codex-ui-session-id-watcher-" + displayNumber);
+        sessionIdWatcher.setDaemon(true);
+        sessionIdWatcher.start();
     }
 
-    /** On the UI thread: record the Codex id in the header and show it in Properties. */
-    private void onCodexSessionId(String id) {
-        if (isDisposed()) return;
-        this.codexSessionId = id;
+    /** On the UI thread: adopt an unclaimed id and reconnect every consumer to its rollout. */
+    private boolean onCodexSessionId(String previousId, CodexTranscriptReader.Discovered found) {
+        if (sessionWatchStopped || isDisposed()
+                || !java.util.Objects.equals(previousId, codexSessionId)) return false;
+        String id = found.sessionId();
+        if (!subapp().claimCodexSession(id)) return false;
+        codexSessionId = id;
+        subapp().releaseCodexSession(previousId);
         updateHeader("codexSessionId -> " + id, h -> h.put("codexSessionId", id));
+        log.info("Codex UI #{}: Codex session {} -> {} ({})",
+                displayNumber, previousId, id, found.file());
         renderSessionIdLine();
+        if (previousId != null && transcriptView != null && !transcriptView.isDisposed()) {
+            // reload clears the old file, byte offset and DOM. A fork can omit edited-away
+            // turns, so appending it to the abandoned branch would show the wrong history.
+            transcriptView.reload();
+        }
+        return true;
+    }
+
+    private void stopSessionIdWatcher() {
+        sessionWatchStopped = true;
+        Thread watcher = sessionIdWatcher;
+        if (watcher != null) watcher.interrupt();
     }
 
     /** (Re)render the Properties launch summary with the current Codex session id. */
@@ -701,7 +677,7 @@ public class CodexUiFrame extends ContentFrame implements DS_SingleRowCfg {
         String val;
         if (codexSessionId != null) {
             val = codexSessionId;
-        } else if (sessionIdWaiter != null && !sessionIdWaiter.isAlive()) {
+        } else if (sessionIdWatcher != null && !sessionIdWatcher.isAlive()) {
             val = "(not found - this session cannot be resumed by the app)";
         } else {
             val = "(waiting...)";
@@ -729,21 +705,6 @@ public class CodexUiFrame extends ContentFrame implements DS_SingleRowCfg {
         } catch (Exception e) {
             log.error("Failed to update header ({}): {}", what, sessionFile, e);
         }
-    }
-
-    /** Sort the tracked files by path and mirror them into the list widget (model first). */
-    private void refreshTrackedList() {
-        trackedFiles.sort(PathOrder::comparePaths);
-        if (trackedList == null || trackedList.isDisposed()) return;
-        trackedList.removeAll();
-        for (String path : trackedFiles) {
-            trackedList.add(path);
-        }
-    }
-
-    private void saveTrackedFiles() {
-        updateHeader("trackedFiles -> " + trackedFiles.size() + " file(s)",
-                h -> h.set("trackedFiles", mapper.valueToTree(trackedFiles)));
     }
 
     // =========================================================================
@@ -854,7 +815,6 @@ public class CodexUiFrame extends ContentFrame implements DS_SingleRowCfg {
             if (sandbox != null) header.put("sandbox", sandbox);
             if (approval != null) header.put("approval", approval);
             header.put("disableShellTools", disableShellTools);
-            header.set("trackedFiles", mapper.valueToTree(trackedFiles));
             Files.writeString(file, mapper.writeValueAsString(header) + "\n", StandardCharsets.UTF_8);
             log.info("Created Codex UI session file: {}", file);
             return file;
@@ -886,13 +846,7 @@ public class CodexUiFrame extends ContentFrame implements DS_SingleRowCfg {
                 codexSessionId = cid;
                 subapp().claimCodexSession(cid);
             }
-            JsonNode trackedNode = h.path("trackedFiles");
-            if (trackedNode.isArray()) {
-                List<String> tracked = new ArrayList<>();
-                for (JsonNode t : trackedNode) tracked.add(t.asText());
-                tracked.sort(PathOrder::comparePaths);
-                trackedFiles = tracked;
-            }
+            legacyTrackedFiles = h.path("trackedFiles");
         } catch (Exception e) {
             log.error("Failed to read Codex UI session header: {}", sessionFile, e);
         }
@@ -1121,21 +1075,6 @@ public class CodexUiFrame extends ContentFrame implements DS_SingleRowCfg {
         inputArea.insertAtCaret(text);
     }
 
-    private void insertReReadForSelection() {
-        for (String path : trackedList.getSelection()) {
-            insertReReadLine(path);
-        }
-    }
-
-    /** Insert {@code re-read <path>} into the input box as its own line. */
-    private void insertReReadLine(String path) {
-        if (inputArea == null || inputArea.isDisposed()) return;
-        org.eclipse.swt.widgets.Text text = inputArea.getInputText();
-        int caret = text.getCaretPosition();
-        boolean atLineStart = caret == 0 || text.getText().charAt(caret - 1) == '\n';
-        inputArea.insertAtCaret((atLineStart ? "" : "\n") + "re-read " + path + "\n");
-    }
-
     /** Same blurb picker as the HR frames, against the shared blurb store. */
     private void showBlurbs() {
         String selectedText = inputArea.getInputText().getSelectionText();
@@ -1159,6 +1098,7 @@ public class CodexUiFrame extends ContentFrame implements DS_SingleRowCfg {
 
     @Override
     public void onFrameStateChanged(FrameStateTransition t) {
+        if (t.becameVisible() && trackedFilesPanel != null) trackedFilesPanel.refresh();
         if (t.becameVisible() && terminal != null && !terminal.isDisposed()) {
             terminal.focusTerminal();
         }
@@ -1187,9 +1127,7 @@ public class CodexUiFrame extends ContentFrame implements DS_SingleRowCfg {
         if (sessionOpenWorker != null) {
             sessionOpenWorker.interrupt();
         }
-        if (sessionIdWaiter != null) {
-            sessionIdWaiter.interrupt();
-        }
+        stopSessionIdWatcher();
         if (terminal != null) {
             terminal.setOnOutput(null);
             terminal.stop();

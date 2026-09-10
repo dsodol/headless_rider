@@ -10,6 +10,7 @@ import com.sodol.japp.core.App;
 import com.sodol.japp.core.ContentFrame;
 import com.sodol.japp.core.Globals;
 import com.sodol.japp.core.McpSessionProvider;
+import com.sodol.japp.core.McpToolContributor;
 import com.sodol.japp.core.PanelName;
 import com.sodol.japp.core.Subapp;
 import com.sodol.japp.core.cfg.DS_Label;
@@ -193,8 +194,9 @@ public class CodexUiSubapp extends Subapp implements DS_SingleRowCfg, McpSession
         McpContext ctx = mcpServer.getOrCreateContext(sessionId);
         // No Display: Codex has no permission-prompt tool; approvals happen in its TUI.
         HeadlessRiderTools.registerTools(ctx, registry, null);
-        com.sodol.japp.subapps.elog_editor.ElogHighlightRowTool.register(
-                ctx, registry, app, "codex_ui:" + sessionId);
+        for (McpToolContributor contributor : app.findSubapps(McpToolContributor.class)) {
+            contributor.registerMcpTools(ctx, registry, "codex_ui:" + sessionId);
+        }
 
         log.info("Created MCP context for session {} with {} roots", sessionId, allRoots.size());
     }
@@ -229,7 +231,7 @@ public class CodexUiSubapp extends Subapp implements DS_SingleRowCfg, McpSession
         return claimedCodexSessions.add(codexSessionId);
     }
 
-    private synchronized void releaseCodexSession(String codexSessionId) {
+    synchronized void releaseCodexSession(String codexSessionId) {
         if (codexSessionId != null) claimedCodexSessions.remove(codexSessionId);
     }
 

@@ -14,6 +14,8 @@ import org.slf4j.LoggerFactory;
 
 import java.lang.invoke.MethodHandles;
 import java.nio.file.Path;
+import java.util.List;
+import java.util.function.Supplier;
 
 /**
  * Content of the "Codex participant" tab in a Claude Code session frame. Holds the attach/detach
@@ -96,6 +98,10 @@ public class CodexParticipantPanel extends Composite {
     }
 
     // ---- called by the owning frame ------------------------------------------------
+
+    public void setTrackedFiles(Supplier<List<Path>> trackedFiles) {
+        transcriptView.setTrackedFiles(trackedFiles);
+    }
 
     /** Snap the transcript to the bottom the first time the tab is shown. */
     public void onRevealed() {

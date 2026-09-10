@@ -1,5 +1,7 @@
 package com.sodol.japp.subapps.headless_rider;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sodol.japp.core.App;
 import com.sodol.japp.webview2.DS_WebView2;
 import org.eclipse.swt.SWT;
@@ -8,6 +10,7 @@ import org.eclipse.swt.layout.GridLayout;
 import org.eclipse.swt.widgets.Button;
 import org.eclipse.swt.widgets.Composite;
 import org.eclipse.swt.widgets.Display;
+import org.eclipse.swt.widgets.MessageBox;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -17,6 +20,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 
 /**
  * Read-only transcript tab shared by the interactive runner frames ({@link ClaudeCodeUiFrame},
@@ -39,6 +43,7 @@ public class TranscriptView extends Composite {
     private static final Logger log = LoggerFactory.getLogger(MethodHandles.lookup().lookupClass());
 
     private static final long POLL_MS = 1000;
+    private static final ObjectMapper JSON = new ObjectMapper();
 
     /** Where the transcript lives and how to read it. One implementation per agent. */
     public interface Source {
@@ -62,6 +67,11 @@ public class TranscriptView extends Composite {
     private final String assistantLabel;
     private final Consumer<Boolean> onShowAllChanged;
     private final DS_WebView2 webView;
+
+    private Supplier<List<Path>> trackedFiles = List::of;
+    private List<Path> linkedPaths;
+    private TrackedFileLinks fileLinks;
+    private boolean pageReady;
 
     private boolean showAll;
     private boolean revealed;      // one-shot: snap to bottom the first time the tab is shown
@@ -118,6 +128,7 @@ public class TranscriptView extends Composite {
         webView = new DS_WebView2(this, SWT.NONE, null,
                 app.getWorkingDirectory().resolve("data_runtime/webview2_userdata"));
         webView.setLayoutData(new GridData(SWT.FILL, SWT.FILL, true, true));
+        webView.addMessageListener(this::onFileLink);
         webView.onReady(() -> {
             if (isDisposed() || webView.isDisposed()) return;
             getDisplay().asyncExec(() -> {
@@ -141,11 +152,17 @@ public class TranscriptView extends Composite {
      */
     public void reload() {
         if (isDisposed() || webView.isDisposed()) return;
-        webView.navigateToString(HeadlessRiderFrame.buildMessagesHtml(app), () -> {
+        pageReady = false;
+        linkedPaths = null;
+        String html = HeadlessRiderFrame.buildMessagesHtml(app).replace("</body>",
+                "<script>" + TrackedFileLinks.SCRIPT + "installTrackedFileLinks();</script></body>");
+        webView.navigateToString(html, () -> {
             if (isDisposed() || webView.isDisposed()) return;
             file = null;
             offset = 0;
             noneShown = false;
+            pageReady = true;
+            refreshFileLinks();
             consumeNewLines();
         });
     }
@@ -156,7 +173,9 @@ public class TranscriptView extends Composite {
      * the first time, snap to the bottom once the tab's resize has settled.
      */
     public void onRevealed() {
-        if (revealed || isDisposed()) return;
+        if (isDisposed()) return;
+        refreshFileLinks();
+        if (revealed) return;
         revealed = true;
         getDisplay().asyncExec(() -> exec(
                 "requestAnimationFrame(function(){window.scrollTo(0,document.body.scrollHeight);})"));
@@ -185,6 +204,7 @@ public class TranscriptView extends Composite {
         if (display == null || display.isDisposed()) return;
         display.timerExec((int) POLL_MS, () -> {
             if (!polling || isDisposed()) return;
+            refreshFileLinks();
             consumeNewLines();
             scheduleTick();
         });
@@ -196,7 +216,7 @@ public class TranscriptView extends Composite {
      * single {@code Files.size()} compare. Called by the poll timer and right after a reload.
      */
     private void consumeNewLines() {
-        if (isDisposed() || webView.isDisposed()) return;
+        if (isDisposed() || webView.isDisposed() || !pageReady) return;
 
         if (file == null) {
             file = source.locate();
@@ -251,6 +271,51 @@ public class TranscriptView extends Composite {
                         + HeadlessRiderFrame.toJs(en.text()) + ", false, " + ts + ")");
             }
         }
+    }
+
+    /** The owner supplies the common panel's current chosen paths, without name transformations. */
+    public void setTrackedFiles(Supplier<List<Path>> trackedFiles) {
+        this.trackedFiles = trackedFiles;
+        linkedPaths = null;
+        refreshFileLinks();
+    }
+
+    private void refreshFileLinks() {
+        if (isDisposed() || !pageReady) return;
+        List<Path> paths = List.copyOf(trackedFiles.get());
+        if (paths.equals(linkedPaths)) return;
+        linkedPaths = paths;
+        fileLinks = new TrackedFileLinks(app.getWorkingDirectory(), paths);
+        exec("setTrackedFiles(" + JSON.valueToTree(fileLinks.aliases()) + ")");
+    }
+
+    private void onFileLink(String message) {
+        if (isDisposed() || !pageReady) return;
+        try {
+            JsonNode request = JSON.readTree(message);
+            if (!"tracked-file".equals(request.path("type").asText())) return;
+            JsonNode lineNode = request.path("line");
+            if (!lineNode.isIntegralNumber() || !lineNode.canConvertToInt() || lineNode.asInt() < 1) return;
+            // Resolve again against the current selection, including edits since the link was rendered.
+            refreshFileLinks();
+            Path path = fileLinks == null ? null : fileLinks.resolve(request.path("name").asText());
+            if (path == null) return;
+            if (!Files.isRegularFile(path)) {
+                fileLinkError("File not found: " + path);
+            } else if (!app.getdefaultSubapp().getFileBrowserFrame().openFile(path, lineNode.asInt())) {
+                fileLinkError("No registered editor opened: " + path);
+            }
+        } catch (IOException | RuntimeException ex) {
+            log.warn("Cannot open transcript file link", ex);
+            fileLinkError("Could not open file: " + ex.getMessage());
+        }
+    }
+
+    private void fileLinkError(String message) {
+        MessageBox dialog = new MessageBox(getShell(), SWT.ICON_WARNING | SWT.OK);
+        dialog.setText("Open tracked file");
+        dialog.setMessage(message);
+        dialog.open();
     }
 
     private void exec(String script) {

@@ -14,7 +14,7 @@ import com.sodol.japp.core.swt.DS_SashForm;
 import com.sodol.japp.shared.Blurb;
 import com.sodol.japp.shared.BlurbDialog;
 import com.sodol.japp.shared.BlurbStore;
-import com.sodol.japp.shared.PathOrder;
+import com.sodol.japp.shared.TrackedFilesPanel;
 import com.sodol.japp.subapps.claude.ClaudeSubapp;
 import com.sodol.japp.subapps.default_subapp.snippets.SnippetsFrame;
 import com.sodol.japp.subapps.terminal.TerminalControl;
@@ -27,7 +27,6 @@ import org.eclipse.swt.widgets.Button;
 import org.eclipse.swt.widgets.Combo;
 import org.eclipse.swt.widgets.Composite;
 import org.eclipse.swt.widgets.DirectoryDialog;
-import org.eclipse.swt.widgets.FileDialog;
 import org.eclipse.swt.widgets.Label;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -94,10 +93,8 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
     // CLI mcp-config and CC is launched with --dangerously-load-development-channels so it
     // registers the channel. Stored in the header (not @DS_ORM); effective after next resume.
     private boolean channelEnabled = true;
-    // Per-session "tracked files": double-clicking an entry in the Tracked files tab inserts
-    // "re-read <path>" into the input box. Stored in the header (not @DS_ORM); pure UI state,
-    // so changes take effect immediately (nothing is read at launch).
-    private List<String> trackedFiles = new ArrayList<>();
+    // Only retained long enough to import an old session's flat list into the shared library.
+    private JsonNode legacyTrackedFiles;
 
     private Path sessionFile;
     private SessionMcpConfig mcpConfig;
@@ -106,7 +103,7 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
     private TerminalControl terminal;
     private volatile boolean devChannelWatchArmed; // one-shot: auto-confirm the dev-channel warning
     private org.eclipse.swt.widgets.List dirList;
-    private org.eclipse.swt.widgets.List trackedList;
+    private TrackedFilesPanel trackedFilesPanel;
     private List<String> defaultMcpDirsToSeed;
 
     // Transcript tab — read-only view mined from Claude Code's own on-disk JSONL records,
@@ -403,65 +400,12 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
             }
         });
 
-        // Tracked files — a per-session convenience list of files the user keeps asking CC to
-        // re-read. Double-click an entry to insert "re-read <path>" into the input box below;
-        // single click only selects (for Remove). Same List + button-column idiom as the MCP
-        // Directories editor in Properties.
-        CTabItem trackedTab = new CTabItem(tabFolder, SWT.NONE);
-        trackedTab.setText("Tracked files");
-        Composite trackedPanel = new Composite(tabFolder, SWT.NONE);
-        trackedTab.setControl(trackedPanel);
-        GridLayout trackedLayout = new GridLayout(2, false);
-        trackedLayout.marginWidth = 8;
-        trackedLayout.marginHeight = 8;
-        trackedPanel.setLayout(trackedLayout);
-
-        trackedList = new org.eclipse.swt.widgets.List(trackedPanel,
-                SWT.BORDER | SWT.V_SCROLL | SWT.MULTI);
-        trackedList.setLayoutData(new GridData(SWT.FILL, SWT.FILL, true, true));
-        trackedList.addListener(SWT.DefaultSelection, e -> insertReReadForSelection());
-
-        Composite trackedButtons = new Composite(trackedPanel, SWT.NONE);
-        trackedButtons.setLayout(new GridLayout(1, true));
-        trackedButtons.setLayoutData(new GridData(SWT.LEFT, SWT.TOP, false, false));
-
-        Button addTrackedButton = new Button(trackedButtons, SWT.PUSH);
-        addTrackedButton.setText("Add...");
-        addTrackedButton.setLayoutData(new GridData(SWT.FILL, SWT.TOP, true, false));
-        addTrackedButton.addListener(SWT.Selection, e -> {
-            FileDialog fd = new FileDialog(getShell(), SWT.OPEN | SWT.MULTI);
-            fd.setText("Add tracked files");
-            if (fd.open() == null) return;
-            String filterPath = fd.getFilterPath();
-            for (String name : fd.getFileNames()) {
-                String path = Path.of(filterPath, name).toString();
-                if (!trackedFiles.contains(path)) {
-                    trackedFiles.add(path);
-                }
-            }
-            refreshTrackedList();
-            saveTrackedFiles();
-        });
-
-        Button removeTrackedButton = new Button(trackedButtons, SWT.PUSH);
-        removeTrackedButton.setText("Remove");
-        removeTrackedButton.setLayoutData(new GridData(SWT.FILL, SWT.TOP, true, false));
-        removeTrackedButton.addListener(SWT.Selection, e -> {
-            int[] selection = trackedList.getSelectionIndices();
-            if (selection.length == 0) return;
-            for (int i = selection.length - 1; i >= 0; i--) {
-                trackedFiles.remove(selection[i]);
-                trackedList.remove(selection[i]);
-            }
-            saveTrackedFiles();
-        });
-
-        Button reReadTrackedButton = new Button(trackedButtons, SWT.PUSH);
-        reReadTrackedButton.setText("Re-read selected");
-        reReadTrackedButton.setLayoutData(new GridData(SWT.FILL, SWT.TOP, true, false));
-        reReadTrackedButton.addListener(SWT.Selection, e -> insertReReadForSelection());
-
-        refreshTrackedList();
+        trackedFilesPanel = new TrackedFilesPanel(tabFolder, getApp(),
+                getClass().getName() + ":" + frameUuid, getTitle() + " files", false,
+                () -> inputArea == null || inputArea.isDisposed() ? null : inputArea.getInputText(),
+                legacyTrackedFiles);
+        transcriptView.setTrackedFiles(trackedFilesPanel::getTrackedPaths);
+        legacyTrackedFiles = null;
 
         // Codex participant — an optional, fully isolated observer of this session. It only READS
         // this session's transcript and runs a separate `codex app-server` process; it never
@@ -487,6 +431,7 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
             String ccLabel = "#" + displayNumber + " " + (chatName != null ? chatName : "Claude");
             codexParticipantPanel = new com.sodol.japp.subapps.codex_ui.CodexParticipantPanel(
                     tabFolder, getApp(), ccLabel, ccCwd, ccSourceForCodex, participantTranscript);
+            codexParticipantPanel.setTrackedFiles(trackedFilesPanel::getTrackedPaths);
             codexParticipantTab.setControl(codexParticipantPanel);
             tabFolder.addListener(SWT.Selection, e -> {
                 if (codexParticipantTab != null && !codexParticipantTab.isDisposed()
@@ -787,7 +732,7 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
      * write it back, preserving line 0's other fields and all subsequent marker lines.
      * Whether the edit is immediate or takes effect on the next resume depends on the field —
      * launch flags are read back by {@link #restoreFromHeader()} when CC starts; pure UI
-     * state (e.g. trackedFiles) is live at once. {@code what} is a log label ("field -> value").
+     * state is live at once. {@code what} is a log label ("field -> value").
      */
     private void updateHeader(String what, Consumer<ObjectNode> mutator) {
         if (sessionFile == null) return;
@@ -811,26 +756,6 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
     private void updateHeaderAllowedTools(List<String> tools) {
         updateHeader("allowedTools -> " + tools,
                 h -> h.set("allowedTools", mapper.valueToTree(CcBuiltinTools.sanitize(tools))));
-    }
-
-    /**
-     * Sort the tracked files by path and mirror them into the list widget. The model is what gets
-     * sorted, never the widget alone: Remove works by selection index against both, so the two must
-     * stay in the same order.
-     */
-    private void refreshTrackedList() {
-        trackedFiles.sort(PathOrder::comparePaths);
-        if (trackedList == null || trackedList.isDisposed()) return;
-        trackedList.removeAll();
-        for (String path : trackedFiles) {
-            trackedList.add(path);
-        }
-    }
-
-    /** Persist the tracked-files list (Tracked files tab). Pure UI state — effective at once. */
-    private void saveTrackedFiles() {
-        updateHeader("trackedFiles -> " + trackedFiles.size() + " file(s)",
-                h -> h.set("trackedFiles", mapper.valueToTree(trackedFiles)));
     }
 
     /**
@@ -1024,7 +949,6 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
             header.put("systemPromptMode", promptMode.name());
             header.set("allowedTools", mapper.valueToTree(CcBuiltinTools.sanitize(allowedTools)));
             header.put("channelEnabled", channelEnabled);
-            header.set("trackedFiles", mapper.valueToTree(trackedFiles));
             Files.writeString(file, mapper.writeValueAsString(header) + "\n", StandardCharsets.UTF_8);
             log.info("Created CC UI session file: {}", file);
             return file;
@@ -1065,13 +989,7 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
                 for (JsonNode t : toolsNode) tools.add(t.asText());
                 allowedTools = CcBuiltinTools.sanitize(tools);
             }
-            JsonNode trackedNode = h.path("trackedFiles");
-            if (trackedNode.isArray()) {
-                List<String> tracked = new ArrayList<>();
-                for (JsonNode t : trackedNode) tracked.add(t.asText());
-                tracked.sort(PathOrder::comparePaths);
-                trackedFiles = tracked;
-            }
+            legacyTrackedFiles = h.path("trackedFiles");
         } catch (Exception e) {
             log.error("Failed to read CC UI session header: {}", sessionFile, e);
         }
@@ -1373,25 +1291,6 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
         inputArea.insertAtCaret(text);
     }
 
-    /** Insert a re-read line for every selected tracked file. Shared by double-click and the button. */
-    private void insertReReadForSelection() {
-        for (String path : trackedList.getSelection()) {
-            insertReReadLine(path);
-        }
-    }
-
-    /**
-     * Insert {@code re-read <path>} into the input box as its own line: if the caret sits
-     * mid-line, break first so the directive never fuses with already-typed text.
-     */
-    private void insertReReadLine(String path) {
-        if (inputArea == null || inputArea.isDisposed()) return;
-        org.eclipse.swt.widgets.Text text = inputArea.getInputText();
-        int caret = text.getCaretPosition();
-        boolean atLineStart = caret == 0 || text.getText().charAt(caret - 1) == '\n';
-        inputArea.insertAtCaret((atLineStart ? "" : "\n") + "re-read " + path + "\n");
-    }
-
     /** Same blurb picker as HeadlessRiderFrame, against the shared blurb store. */
     private void showBlurbs() {
         String selectedText = inputArea.getInputText().getSelectionText();
@@ -1415,6 +1314,7 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
 
     @Override
     public void onFrameStateChanged(FrameStateTransition t) {
+        if (t.becameVisible() && trackedFilesPanel != null) trackedFilesPanel.refresh();
         if (t.becameVisible() && terminal != null && !terminal.isDisposed()) {
             terminal.focusTerminal();
         }

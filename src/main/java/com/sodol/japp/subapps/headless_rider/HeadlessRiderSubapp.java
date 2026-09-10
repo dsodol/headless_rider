@@ -204,12 +204,16 @@ public class HeadlessRiderSubapp extends Subapp implements DS_SingleRowCfg, Sess
 
         McpContext ctx = mcpServer.getOrCreateContext(sessionId);
         HeadlessRiderTools.registerTools(ctx, registry, app.getDisplay());
-        com.sodol.japp.subapps.elog_editor.ElogHighlightRowTool.register(
-                ctx, registry, app, "headless_rider:" + sessionId);
+        for (McpToolContributor contributor : app.findSubapps(McpToolContributor.class)) {
+            contributor.registerMcpTools(ctx, registry, "headless_rider:" + sessionId);
+        }
 
         // Mount the per-session channel poll endpoint (/<uuid>/channel) on the same
         // HTTP server. Harmless for HR-frame sessions (nothing polls it); used by the
         // CC UI frame's hr-channel stdio server to drain app->CC pushes.
+        // Remove first: HttpServer.createContext throws on a duplicate path, and this
+        // method is re-entered when MCP dirs change or a closed session is reopened.
+        mcpServer.removeChannelEndpoint(sessionId);
         mcpServer.registerChannelEndpoint(sessionId, channelHub.handlerFor(sessionId));
 
         log.info("Created MCP context for session {} with {} roots", sessionId, allRoots.size());
