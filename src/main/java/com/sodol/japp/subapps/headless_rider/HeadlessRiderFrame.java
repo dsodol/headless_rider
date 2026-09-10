@@ -414,6 +414,9 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
     private DS_WebView2 messagesWebView;
     private DS_WebView2 rawWebView;
     private ChatInputAreaWithAttachments inputArea;
+    // Regular pickup of the input draft, so a crash/close never loses typed text; also the
+    // source for the input area's "Message history" button (see InputBackupDialog).
+    private InputBackupStore inputBackup;
     private DS_SashForm sashForm;
     private Label statusLabel;
     private Button stopButton;
@@ -724,6 +727,11 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
 
         inputArea.setBlurbButtonListener(e -> showBlurbs());
 
+        // Regular pickup of the draft while the input is focused; history button browses backups.
+        inputBackup = new InputBackupStore(getApp(), InputBackupStore.Kind.HR, displayNumber);
+        inputBackup.attach(inputArea);
+        inputArea.setHistoryButtonListener(e -> InputBackupDialog.openAndApply(getShell(), getApp(), inputArea));
+
         sashForm.setWeights(new int[]{sashWeightTop, sashWeightBottom});
 
         // Status bar
@@ -758,6 +766,8 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
         String text = inputArea.getText();
         List<Path> files = inputArea.getAttachedFiles();
         if ((text == null || text.trim().isEmpty()) && files.isEmpty()) return;
+        // Persist the typed text first, before the input is cleared, so a send is never lost.
+        inputBackup.save(text);
         inputArea.clearAndFocus();
 
         // Build combined prompt: files first, then typed text
@@ -1488,6 +1498,7 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
         if (session != null) {
             session.cancel();
         }
+        if (inputBackup != null) inputBackup.stop();
         getOwnerSubapp().onFrameClosed(this);
         getApp().removeFrame(this);
     }

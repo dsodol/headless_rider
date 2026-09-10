@@ -120,15 +120,9 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
     private ChatInputAreaWithAttachments inputArea;
     private CTabFolder tabFolder;
 
-    // Regular pickup of the input draft (mirrors japp ClaudeFrame's input backup):
-    // focus-gated + change-gated periodic snapshot, so a crash/close never loses a draft.
-    private static final int BACKUP_INTERVAL_MS = 10_000;
-    private static final String INPUT_BACKUP_DIR = "data_runtime/cc_ui_input_backup";
-    private String lastBackedUpText = "";
-    private boolean backupTimerActive = false;
-    // Monotonic per-frame counter so two backups in the same wall-clock second (the timestamp
-    // format is second-resolution) get distinct filenames instead of overwriting each other.
-    private int inputBackupSeq = 0;
+    // Regular pickup of the input draft, so a crash/close never loses typed text; also the
+    // source for the input area's "Message history" button (see InputBackupDialog).
+    private InputBackupStore inputBackup;
 
     // "Thinking..." activity indicator above the input area, driven by terminal output.
     private Composite thinkingBar;
@@ -629,9 +623,10 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
         inputArea.setBlurbButtonListener(e -> showBlurbs());
         // Become the snippets target while the input has focus (same as HeadlessRiderFrame).
         inputArea.getInputText().addListener(SWT.FocusIn, e -> SnippetsFrame.registerSnippetTarget(this));
-        // Regular pickup of the draft while the input is focused (same idiom as ClaudeFrame).
-        inputArea.getInputText().addListener(SWT.FocusIn, e -> startBackupTimer());
-        inputArea.getInputText().addListener(SWT.FocusOut, e -> stopBackupTimer());
+        // Regular pickup of the draft while the input is focused; history button browses backups.
+        inputBackup = new InputBackupStore(getApp(), InputBackupStore.Kind.CC_UI, displayNumber);
+        inputBackup.attach(inputArea);
+        inputArea.setHistoryButtonListener(e -> InputBackupDialog.openAndApply(getShell(), getApp(), inputArea));
         sashForm.setWeights(new int[]{4, 1});
 
         populateDirList();
@@ -1109,9 +1104,7 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
         // already on disk; we capture the typed text, which is what would otherwise vanish.
         String typed = (text == null) ? "" : text;
         log.info("CC UI #{} send ({} attachment(s)): {}", displayNumber, files.size(), typed);
-        if (!typed.isBlank()) {
-            saveInputBackup(typed);
-        }
+        inputBackup.save(typed);
 
         // Terminal must be alive to deliver. If not, the message is already logged+backed up
         // above; leave it in the input box (do NOT clear) so the user can retry.
@@ -1227,57 +1220,6 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
         thinkingLabel.setText(" "); // blank but keeps the bar's fixed slot in place
     }
 
-    // =========================================================================
-    // Input draft backup (regular pickup of input area contents)
-    // =========================================================================
-    // Mirrors japp ClaudeFrame: a focus-gated, change-gated periodic snapshot of the
-    // input draft to data_runtime/cc_ui_input_backup/<timestamp>.txt, so a crash or
-    // close never loses typed-but-unsent text.
-
-    private void startBackupTimer() {
-        if (backupTimerActive) return;
-        backupTimerActive = true;
-        scheduleBackupCheck();
-        log.trace("CC UI #{} input backup timer started", displayNumber);
-    }
-
-    private void stopBackupTimer() {
-        backupTimerActive = false;
-        log.trace("CC UI #{} input backup timer stopped", displayNumber);
-    }
-
-    private void scheduleBackupCheck() {
-        if (!backupTimerActive || isDisposed()) return;
-        getDisplay().timerExec(BACKUP_INTERVAL_MS, this::checkAndBackupInput);
-    }
-
-    private void checkAndBackupInput() {
-        if (!backupTimerActive || isDisposed() || inputArea == null || inputArea.isDisposed()) {
-            return;
-        }
-        String currentText = inputArea.getText();
-        if (currentText != null && !currentText.isEmpty() && !currentText.equals(lastBackedUpText)) {
-            saveInputBackup(currentText);
-            lastBackedUpText = currentText;
-        }
-        scheduleBackupCheck();
-    }
-
-    private void saveInputBackup(String text) {
-        try {
-            Path backupDir = getApp().getWorkingDirectory().resolve(INPUT_BACKUP_DIR);
-            Files.createDirectories(backupDir);
-            String timestamp = LocalDateTime.now().format(Globals.FILENAME_TIMESTAMP_FORMAT);
-            // Unique within a run and across concurrent frames: second-resolution timestamp
-            // alone collides, so disambiguate with the frame id + a monotonic counter.
-            Path backupFile = backupDir.resolve(timestamp + "_d" + displayNumber + "_" + (++inputBackupSeq) + ".txt");
-            Files.writeString(backupFile, text, StandardCharsets.UTF_8);
-            log.trace("CC UI #{} input backed up to {}", displayNumber, backupFile.getFileName());
-        } catch (IOException e) {
-            log.warn("CC UI #{} failed to backup input: {}", displayNumber, e.getMessage());
-        }
-    }
-
     @Override
     public boolean acceptsSnippets() {
         return true;
@@ -1346,7 +1288,7 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
         if (codexParticipantPanel != null && !codexParticipantPanel.isDisposed()) {
             try { codexParticipantPanel.stop(); } catch (RuntimeException ignored) { } // kill observer + poll
         }
-        stopBackupTimer();                // stop the input-draft pickup timer
+        if (inputBackup != null) inputBackup.stop(); // stop the input-draft pickup timer
         if (sessionOpenWorker != null) {
             sessionOpenWorker.interrupt(); // best-effort cancel of an in-flight open
         }

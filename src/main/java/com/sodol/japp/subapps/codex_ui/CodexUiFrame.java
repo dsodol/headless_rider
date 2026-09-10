@@ -18,6 +18,8 @@ import com.sodol.japp.shared.TrackedFilesPanel;
 import com.sodol.japp.subapps.default_subapp.snippets.SnippetsFrame;
 import com.sodol.japp.subapps.headless_rider.CcTranscriptReader;
 import com.sodol.japp.subapps.headless_rider.ChatInputAreaWithAttachments;
+import com.sodol.japp.subapps.headless_rider.InputBackupDialog;
+import com.sodol.japp.subapps.headless_rider.InputBackupStore;
 import com.sodol.japp.subapps.headless_rider.SessionMcpConfig;
 import com.sodol.japp.subapps.headless_rider.TranscriptView;
 import com.sodol.japp.subapps.terminal.TerminalControl;
@@ -127,12 +129,9 @@ public class CodexUiFrame extends ContentFrame implements DS_SingleRowCfg {
     private ChatInputAreaWithAttachments inputArea;
     private CTabFolder tabFolder;
 
-    // Regular pickup of the input draft (focus-gated + change-gated periodic snapshot).
-    private static final int BACKUP_INTERVAL_MS = 10_000;
-    private static final String INPUT_BACKUP_DIR = "data_runtime/codex_ui_input_backup";
-    private String lastBackedUpText = "";
-    private boolean backupTimerActive = false;
-    private int inputBackupSeq = 0;
+    // Regular pickup of the input draft, so a crash/close never loses typed text; also the
+    // source for the input area's "Message history" button (see InputBackupDialog).
+    private InputBackupStore inputBackup;
 
     // "Thinking..." activity indicator above the input area, driven by terminal output.
     private Composite thinkingBar;
@@ -553,8 +552,9 @@ public class CodexUiFrame extends ContentFrame implements DS_SingleRowCfg {
         inputArea.setSendListener(this::sendInputToTerminal);
         inputArea.setBlurbButtonListener(e -> showBlurbs());
         inputArea.getInputText().addListener(SWT.FocusIn, e -> SnippetsFrame.registerSnippetTarget(this));
-        inputArea.getInputText().addListener(SWT.FocusIn, e -> startBackupTimer());
-        inputArea.getInputText().addListener(SWT.FocusOut, e -> stopBackupTimer());
+        inputBackup = new InputBackupStore(getApp(), InputBackupStore.Kind.CODEX, displayNumber);
+        inputBackup.attach(inputArea);
+        inputArea.setHistoryButtonListener(e -> InputBackupDialog.openAndApply(getShell(), getApp(), inputArea));
         sashForm.setWeights(new int[]{4, 1});
 
         populateDirList();
@@ -911,9 +911,7 @@ public class CodexUiFrame extends ContentFrame implements DS_SingleRowCfg {
         // Persist the message FIRST so a send can never be silently lost.
         String typed = (text == null) ? "" : text;
         log.info("Codex UI #{} send ({} attachment(s)): {}", displayNumber, files.size(), typed);
-        if (!typed.isBlank()) {
-            saveInputBackup(typed);
-        }
+        inputBackup.save(typed);
 
         if (terminal == null || terminal.isDisposed() || !terminal.isRunning()) {
             log.warn("Codex UI #{}: terminal not running — message backed up but NOT delivered", displayNumber);
@@ -1016,52 +1014,6 @@ public class CodexUiFrame extends ContentFrame implements DS_SingleRowCfg {
         thinkingLabel.setText(" ");
     }
 
-    // =========================================================================
-    // Input draft backup
-    // =========================================================================
-
-    private void startBackupTimer() {
-        if (backupTimerActive) return;
-        backupTimerActive = true;
-        scheduleBackupCheck();
-        log.trace("Codex UI #{} input backup timer started", displayNumber);
-    }
-
-    private void stopBackupTimer() {
-        backupTimerActive = false;
-        log.trace("Codex UI #{} input backup timer stopped", displayNumber);
-    }
-
-    private void scheduleBackupCheck() {
-        if (!backupTimerActive || isDisposed()) return;
-        getDisplay().timerExec(BACKUP_INTERVAL_MS, this::checkAndBackupInput);
-    }
-
-    private void checkAndBackupInput() {
-        if (!backupTimerActive || isDisposed() || inputArea == null || inputArea.isDisposed()) {
-            return;
-        }
-        String currentText = inputArea.getText();
-        if (currentText != null && !currentText.isEmpty() && !currentText.equals(lastBackedUpText)) {
-            saveInputBackup(currentText);
-            lastBackedUpText = currentText;
-        }
-        scheduleBackupCheck();
-    }
-
-    private void saveInputBackup(String text) {
-        try {
-            Path backupDir = getApp().getWorkingDirectory().resolve(INPUT_BACKUP_DIR);
-            Files.createDirectories(backupDir);
-            String timestamp = LocalDateTime.now().format(Globals.FILENAME_TIMESTAMP_FORMAT);
-            Path backupFile = backupDir.resolve(timestamp + "_d" + displayNumber + "_" + (++inputBackupSeq) + ".txt");
-            Files.writeString(backupFile, text, StandardCharsets.UTF_8);
-            log.trace("Codex UI #{} input backed up to {}", displayNumber, backupFile.getFileName());
-        } catch (IOException e) {
-            log.warn("Codex UI #{} failed to backup input: {}", displayNumber, e.getMessage());
-        }
-    }
-
     @Override
     public boolean acceptsSnippets() {
         return true;
@@ -1123,7 +1075,7 @@ public class CodexUiFrame extends ContentFrame implements DS_SingleRowCfg {
         if (transcriptView != null && !transcriptView.isDisposed()) {
             transcriptView.stopPolling();
         }
-        stopBackupTimer();
+        if (inputBackup != null) inputBackup.stop();
         if (sessionOpenWorker != null) {
             sessionOpenWorker.interrupt();
         }
