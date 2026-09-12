@@ -631,7 +631,13 @@ public class ElogEditorFrame extends ContentFrame implements DS_SingleRowCfg, Ed
 
     private void onFocusMessage(boolean focused) {
         editorFocused = focused;
-        if (focused && getFrameState() != FrameState.ACTIVE_FOCUS) getApp().activate(this);
+        if (focused && getFrameState() != FrameState.ACTIVE_FOCUS) {
+            // A click that lands directly in the browser child window fires no SWT Activate on this
+            // frame, so activate it here; activate() ends with setFocus(), which moves keyboard focus
+            // to the OLE host window, so hand it back to the document (as TinyMceEditorFrame does).
+            getApp().activate(this);
+            webView.setFocusInBrowser();
+        }
         updateMenus();
     }
 
