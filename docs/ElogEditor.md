@@ -1,14 +1,33 @@
 # ElogEditor
 
-ElogEditor is the japp subapp of the elog_ide project for editing `.elog` documents. Its sources live in this project under `src/main/java/com/sodol/japp/elog` (grammar, symbols, assistance, project index, project check) and `src/main/java/com/sodol/japp/subapps/elog_editor` (subapp, frames, MCP tools); japp itself has no Elog code. It uses japp's `lib/antlr-4.13.2-complete.jar` to interpret ANTLR grammars at runtime. No generated Java lexer/parser sources or external ANTLR process are required.
+ElogEditor is the japp subapp of this project for editing `.elog` documents. Its sources are `src/main/java/com/sodol/japp/subapps/elog_editor` (subapp, editor and project frames, MCP tools) and `src/main/java/com/sodol/headless_rider/elog` (`ElogWebClient`, the project registry, and the neutral records `Analysis`, `AssistResult`, `CheckReport`). The editor keeps the buffers and files; everything that reads Elog — grammar, index, assistance, checks — is done by **ElogIdeWeb**, the language service of the elog_ide project (`docs/ElogIdeWeb.md` there), over HTTP on `127.0.0.1`. This project holds no grammar, parser or resolver code. ElogIdeWeb registers engine versions (`v1`, an interpreted ANTLR grammar; `astra_2026_09_11`, a hand-written parser with the reasoning), and each project names the engine that analyzes it.
+
+## Language service
+
+Options → ElogEditor → **ElogIdeWeb server URL** names the service (default `http://127.0.0.1:9610`). The subapp polls `/api/status` every two seconds: reachability, the engines with their grammar state and revisions, and the projects with their index status. When an engine replaced its grammar, every open document is re-analyzed. While the service is unreachable, editing, saving and find keep working, colours stay as they were, and the status line and the projects frame say so; the next poll reconnects.
+
+Each document is sent to `/api/analyze` after the analysis delay (Options → ElogEditor → analysis delay) and coloured from the answer: token spans with an ink name, syntax ranges for Extend selection, matching bracket offsets, and syntax issues. The service chooses the engine through the document's project; a file outside every project is analyzed by the default engine. Inks and the Options colours:
+
+| Ink | Appearance |
+| --- | --- |
+| `keyword` | Bold keyword colour |
+| `predicate` | Predicate colour |
+| `comment` | Comment colour |
+| `string` | String colour |
+| `number` | Number colour |
+| `operator` | Operator colour (also the package root `◆`) |
+| `bracket` | Bracket colour |
+| `error` | Error colour and wavy underline |
+
+File → **Reload Elog grammar** asks the service to rebuild its grammars (`v1` re-reads its files in elog_ide's `data/elog/v1`; the Astra engine's grammar is Java and reloads with a restart of ElogIdeWeb). File → **Reindex Elog projects** asks for a complete re-read of every project. The **Syntax** toolbar button shows the engine's grammar status and the syntax issues of the current document.
 
 ## Opening the editor
 
-The `ElogIDE` application always enables the subapp; other japp applications built with these sources enable `elog_editor.ElogEditorSubapp` in Options → Subapps. Use File → New → ElogEditor document, the **EL** toolbar button, or File → Open in ElogEditor. Double-clicking an `.elog` file in the file browser opens it in ElogEditor while the subapp is enabled. An already-open file activates its existing tab.
+Enable `elog_editor.ElogEditorSubapp` in Options → Subapps of a japp application built with these sources (HeadlessRider, Codex UI). Use File → New → ElogEditor document, the **EL** toolbar button, or File → Open in ElogEditor. Double-clicking an `.elog` file in the file browser opens it in ElogEditor while the subapp is enabled. An already-open file activates its existing tab.
 
-Each document has a `SectionedBar3` toolbar, matching the other japp editor frames, with Save, Save as, Reload, Undo, Redo, Find, Replace, Check, and Syntax controls. Save, Reload, Undo, and Redo availability follows the document state. The toolbar uses the application's font setting; document text and line numbers use ElogEditor's editor font.
+Each document has a `SectionedBar3` toolbar, matching the other japp editor frames: Projects, Source, Save, Save as, Reload, Refresh Source, Undo, Redo, Find, Replace, Check, Syntax, the collaboration session chooser and the MCP mode checkbox. Save, Reload, Undo, and Redo availability follows the document state. The toolbar uses the application's font setting; document text and line numbers use ElogEditor's editor font.
 
-The editor provides a light theme, line numbers, syntax colors, bracket matching, syntax details, literal find/replace, undo/redo, and line editing commands. Pinned saved documents restore their file, caret position, and scroll position through japp's frame persistence. Unsaved buffer contents are not persisted across a restart; closing a dirty document, exiting, or disabling the subapp prompts to save, discard, or cancel.
+The editor is CodeMirror in a WebView2, with the bridge scripts of `data/elog_editor` (see Files and settings). It provides a light theme, line numbers, syntax colours, bracket matching and completion, syntax details, literal find/replace, undo/redo, and line editing commands. Pinned saved documents restore their file, caret position, and scroll position through japp's frame persistence. Unsaved buffer contents are not persisted across a restart; closing a dirty document, exiting, or disabling the subapp prompts to save, discard, or cancel.
 
 Right-click in the editor and use **Ligatures** to turn the selected font's ligatures on or off. This controls visual joining of character sequences such as `=>`. The setting defaults to off, applies immediately to all ElogEditor tabs, and is saved with the editor preferences. It is also available in MCP mode and does not change document text.
 
@@ -24,33 +43,32 @@ Drag the divider to resize the panes. Source visibility and the split width are 
 
 The **Elog projects** frame is a project tree, like an IDE's project explorer. It is a singleton in the lower-left panel, listed under ElogEditorSubapp in the tab bar's **Show Hidden** menu, and also reachable from the **Projects** toolbar button, File → New → **Elog projects**, and the editor context menu. Each project is a top-level node with its **source directories** and its **syslib**. Directories expand lazily to subdirectories and `.elog` files; double-clicking a file opens it in ElogEditor with that project's context.
 
-**New project** on the toolbar or the context menu opens the project dialog. It edits every property at once: the name, the list of source directories (add, remove; at least one is required), and the syslib as either the default from Options or a custom directory with a Browse button. Choosing the first source directory while the name is empty fills the name with the directory's name. Validation is live: an empty name, a missing source directory, or an unavailable directory disables OK and shows the reason; a duplicate name or a missing default syslib is shown as a warning. Cancel leaves the registration unchanged.
+**New project** on the toolbar or the context menu opens the project dialog. It edits every property at once: the name, the list of source directories (add, remove; at least one is required), the syslib as either the service's default from ElogIdeWeb's options or a custom directory with a Browse button, and the **engine**: the service's default or one of the versions it registers, listed from the last status. Choosing the first source directory while the name is empty fills the name with the directory's name. Validation is live: an empty name, a missing source directory, or an unavailable directory disables OK and shows the reason; a duplicate name, a missing default syslib, or an engine the service does not register is shown as a warning. Cancel leaves the registration unchanged.
 
 Double-clicking a project, or **Open**, **Properties** or **Check** in its context menu, opens the **project frame** in the centre panel, one per project, restored when pinned. It has two tabs:
 
-- **Properties** shows the same form as the dialog under a toolbar with **Apply** and **Revert**. Apply is enabled only for a valid, changed form; it rewrites the registration, reindexes, and refreshes the tree. When the registration changes elsewhere the form reloads it; when the project is removed the frame closes.
-- **Check** verifies every file of the project and renders the report in a WebView2. The toolbar has **Check** and an **Include syslib** checkbox, on by default, which adds the syslib files to the checked set; the syslib always serves name resolution either way. The setting is saved with the pinned frame. A single document is checked from its own editor instead, see below. The check runs on the background worker over the current index, so open unsaved buffers are checked as typed. It reports, per file with line and column, syntax issues from the interpreted grammar, unknown `$keywords` (with a spelling suggestion; `$alias` is accepted as a legacy warning), and names that do not resolve the way Go to definition resolves them. An unresolved plain name is an error; an unresolved member after a dot is a warning, because member lookup is source-level and inferred relationships may not resolve. File names and `line:column` are links: clicking one opens the file in ElogEditor with this project's context and places the caret there. The report page is served in-process and loads nothing from the network.
+- **Properties** shows the same form as the dialog under a toolbar with **Apply** and **Revert**. Apply is enabled only for a valid, changed form; it rewrites the registration, which the service picks up on its next poll, and refreshes the tree. When the registration changes elsewhere the form reloads it; when the project is removed the frame closes.
+- **Check** asks the service to verify every file of the project with the project's engine and renders the report in a WebView2. The toolbar has **Check** and an **Include syslib** checkbox, on by default, which adds the syslib files to the checked set; the syslib always serves name resolution either way. The setting is saved with the pinned frame. Open unsaved buffers are sent along, so the check sees what is typed. The report lists, per file with line and column, syntax issues, unknown `$keywords` (with a spelling suggestion), and names that do not resolve the way Go to definition resolves them: an unresolved plain name is an error, an unresolved member after a dot a warning. File names and `line:column` are links: clicking one opens the file in ElogEditor with this project's context and places the caret there. The report page is served in-process and loads nothing from the network.
 
-**Check** on an editor's toolbar verifies that document as typed, saved or not, and opens a check log pane under the editor. The document is parsed fresh and resolved against its project's context, or standalone when it belongs to no project. The pane has a status line, a **Close** button, and the same report as the project check; clicking a `line:column` moves the caret in this editor. The split between editor and log is saved with the document.
+**Check** on an editor's toolbar verifies that document as typed, saved or not, and opens a check log pane under the editor. The document is resolved against its project's context, or standalone when it belongs to no project. The pane has a status line, a **Close** button, and the same report as the project check; clicking a `line:column` moves the caret in this editor. The split between editor and log is saved with the document.
 
 The context menu also offers quick actions. On a project: add a source directory, reindex, remove the registration. On a source directory: remove it (a project keeps at least one). On any directory: refresh. Closing the projects frame hides it; indexing and assistance stay active.
 
 - **Source directories** define the project's files: every `.elog` file below any of them, recursively. Directories may nest and the same directory may belong to several projects, so a file can be in more than one project. One project seeing another's code is done by adding that code's directory to both.
-- **Syslib** is consulted after the project's own files. A project without its own syslib uses the **Default syslib directory** from Options → ElogEditor; the tree shows that with "(default)".
+- **Syslib** is consulted after the project's own files. A project without its own syslib uses the service's default syslib directory; the tree shows that with "(default)".
+- **Engine** is the ElogIdeWeb version that indexes, analyzes and checks the project. The empty setting means the service's default.
 
-A file in several projects takes the context of the project it was opened from in the tree, or the project it was navigated from; otherwise the first registered project containing it. The editor status line names the project in use. Assistance resolves names in that project's files first, then its syslib. A syslib file opened outside any project sees the other files of that syslib. Overlapping directories are scanned once. Registrations are stored in `ElogProjects.json` (version 4) inside the application's configuration directory; earlier versions load unchanged, version 3 include directories become source directories, and the file is rewritten in the current format when saved.
+A file in several projects takes the context of the project it was opened from in the tree, or the project it was navigated from; otherwise the first registered project containing it. The chosen project is saved per document and restored when it is reopened. The editor status line names the project in use. Assistance resolves names in that project's files first, then its syslib. A syslib file takes the context and engine of the project owning the syslib. Registrations are stored in `ElogProjects.json`, version 5 (`id`, `name`, `roots`, `syslib`, `engine`), by default inside the application's configuration directory; Options → ElogEditor → projects file points elsewhere. Earlier versions load unchanged and the file is rewritten in the current format when saved. ElogIdeWeb reads the same file (point its Options → Projects file at it) and re-reads it when it changes.
 
-The index updates in the background, including for closed files. Open tabs contribute their current unsaved text. Closing a tab restores its disk contents to the index; Save as changes its project association. **Reindex** forces a complete re-read. Project rows show only the name; a project whose indexing reported errors gets the red alert icon, and its tooltip lists the status, directories and errors. The line under the tree shows the selected project's file count and state, and the editor status line shows the same for the current document. The routine background pass does not repaint the tree. A file outside registered projects uses its own source for assistance. A syslib file opened directly uses library context; navigating into syslib from a project preserves that project's context for the tab.
+The service indexes projects in the background, including closed files. Open tabs contribute their current unsaved text with every assistance and check request. **Reindex** forces a complete re-read. Project rows show only the name; a project whose indexing reported errors gets the red alert icon, and its tooltip lists the status, directories and errors. The line under the tree shows the selected project's file count and state, and the editor status line shows the same for the current document.
 
-- **Ctrl+Space** requests completion. Suggestions also appear after a dot or two identifier characters. Enter, Tab, or a click accepts the selected suggestion; Escape dismisses it. Suggestions show their kind and source file. Text changes only when a suggestion is accepted.
+- **Ctrl+Space** requests completion. Suggestions also appear after a dot or two identifier characters. Enter, Tab, or a click accepts the selected suggestion; Escape dismisses it. Typing inside the word narrows the open list case-insensitively without another request, and Backspace widens it; the list closes when nothing matches or the caret leaves the word. Suggestions show their kind and source file. Text changes only when a suggestion is accepted. What is offered depends on the engine: `v1` completes visible names, members and keywords; the Astra engine completes `$keywords` and no names yet.
 - **Ctrl+B** or Ctrl+click goes to a declaration. Multiple matches appear in a chooser.
 - Hovering over a name, or **Ctrl+Q**, shows its declaration, preceding line comments, and source location.
-- **Alt+F7** lists references across the current project and syslib. Select a result to open its location.
+- **Alt+F7** lists references across the current project and syslib (`v1` only). Select a result to open its location.
 - These commands are also available in the context menu. MCP mode allows information and navigation; completion insertion remains disabled.
 
-Assistance respects package names, local shadowing, declaration order in ordered scopes, forward declarations in unordered scopes, and the namespace transparency of envelopes. It indexes explicit predicates, objects, fields, functions, macros, and enaming members. Member lookup follows declared descriptions and straightforward positive unary predicate relationships, including field chains. It tolerates unfinished sentences and blocks.
-
-This is source-level assistance: it does not execute Elog, expand arbitrary macros, or perform the complete Omega inference process. Generic predicate parameters and more complex inferred relationships may therefore have no resolved members. Unresolved names are not reported as semantic errors. The implementation is entirely within this project on top of japp and has no code dependencies on the Elog or Astra projects.
+Assistance is source-level: it does not execute Elog or perform the complete Omega inference. What each engine resolves is described in elog_ide's documentation (`docs/ElogIdeWeb.md`, `docs/astra_2026_09_11.md`).
 
 ## MCP collaboration
 
@@ -84,57 +102,9 @@ Enumeration is read-only: it does not reload files, change markers, activate tab
 
 The new tool registration becomes available after rebuilding and restarting the hosting application/MCP sessions.
 
-## Open API
-
-ElogEditor runs a small HTTP server on `127.0.0.1` so another process, such as HeadlessRider rendering a transcript link, can open an `.elog` file in this IDE. Options → ElogEditor has **Api enabled** (on by default) and **Api port** (default 9600). The port is fixed: there is no scanning, so a caller can rely on the configured address. If the port cannot be bound, the error is logged and the IDE runs without the API. Applying changed options restarts the server; disabling the subapp stops it. The implementation is `ElogEditorApiServer`; it reuses the JSON envelope of japp's debug API, `{"success":true,"time":"…","data":{…}}` or `{"success":false,"error":"…"}`.
-
-- `GET /api/status` returns `app` (the application class name, `ElogIDE`), `pid`, `build`, and `openDocuments`. A caller uses it to tell this IDE from another japp application on the same port and to wait for startup after launching `ElogIDE.exe`.
-- `POST /api/open` with a JSON body opens a file and places the caret:
-
-```json
-{"path":"C:/omega/syslib/integer.elog","line":42,"column":3,"project":"<project id>","activate":true}
-```
-
-Only `path` is required. `line` and `column` are 1-based; without `line` the caret stays where it was. `project` selects the assistance context for files shared between projects. `activate` (default true) brings the IDE window to the foreground. The response data contains the canonical `path`, `alreadyOpen`, and `lineCount`. A non-elog extension is rejected with 400, a missing file with 404, and a file that cannot be read with 500 after the usual error dialog. Other paths return 404 with a list of the available routes.
-
-A second launch of `ElogIDE.exe` only activates the running instance and exits; command-line arguments are not forwarded. A caller that finds the port closed should launch the executable, poll `/api/status` until it answers, then post the open request.
-
-## Updating the grammar
-
-Choose the **Lexer Grammar File** and **Parser Grammar File** with the file pickers in Options → ElogEditor; applying the dialog reloads the grammar. Each setting names one file; the files may have different names and reside in different directories. Relative paths are resolved against the application's working directory.
-
-New settings use the grammar files supplied in this project's `data/elog/v1`; settings that still point at the old `data/elog` location are moved there automatically. Existing grammar-directory settings migrate to two explicit file paths. Migration also recognizes the move from `elog_dropbox` to its `omega` subdirectory when the old files are absent and both relocated files exist.
-
-The lexer file must contain a lexer grammar. The parser file must contain a parser grammar whose `tokenVocab` names that lexer grammar and which has a `document` entry rule.
-Save changes to either file. With automatic reload enabled, ElogEditor checks their contents every two seconds, builds replacement interpreter definitions in its background worker, and reanalyzes open documents. File → Reload Elog grammar forces another attempt. A failed update preserves the last successfully loaded grammar. The status line and Syntax details expose the error. If the initial grammar cannot load, ordinary text editing remains available.
-
-Keep both files self-contained and declarative: ANTLR grammar imports, embedded target-language actions, and semantic predicates are rejected. Standard lexer commands such as `channel(HIDDEN)` are supported. Keep comments on the hidden channel instead of skipping them so the editor can color them. Keep whitespace token names beginning with `WHITESPACE`.
-
-Colors use symbolic token-name prefixes, so additional tokens can join an existing category without changing Java:
-
-| Token prefix | Appearance |
-| --- | --- |
-| `KEYWORD_` | Bold keyword color |
-| `PREDICATE_` | Predicate/name color |
-| `COMMENT_` | Comment color |
-| `STRING_` | String/name-literal color |
-| `NUMBER_` | Number color |
-| `OP_`, `PACKAGE_` | Operator color |
-| `BRACKET_` | Bracket color |
-| `ERROR_` | Error color and underline |
-| Other names | Default text color |
-
-Bracket tokens should have paired names such as `BRACKET_PAREN_OPEN` and `BRACKET_PAREN_CLOSE`. Parser rule intervals support Extend selection. ANTLR's code-point positions are converted to SWT's UTF-16 offsets, including supplementary Unicode characters.
-
-The supplied lexer covers the current Omega examples: Unicode upper/lowercase names, generated names with leading underscores, `$` keywords, quoted literals, the three comment forms, operators, package root `◆`, and the five bracket pairs. Block comments are non-nesting; unfinished block comments remain colored to EOF, and unfinished quoted literals recover at the next line.
-
-The 2026-09-07 notation includes `$local _a;`, `$peers radix:Integer, maxDigit:Integer;`, and anonymous values such as `AxiomaticInteger.Two()`. These use the existing keyword, name, punctuation, and call syntax; no additional lexer tokens are needed. The current notation document no longer contains the earlier `$alias` section, but `omega/syslib/radix_int.elog` still uses `$alias`; the editor continues to accept it.
-
-The editor grammar checks sentence and scope structure. It accepts general term sequences and an unfinished final sentence, allowing documents to be edited while Omega evolves. The separate source index described above provides declaration and member lookup. Operator precedence, normalization, and complete semantic inference belong to an interpreter. String escapes are recognized lexically; this editor does not assign them semantic values.
-
 ## Keyboard commands
 
-Commands follow the default IntelliJ IDEA Windows keymap for the supported editing operations. Other navigation keys retain SWT's standard text behavior.
+Commands follow the default IntelliJ IDEA Windows keymap for the supported editing operations. Other navigation keys retain CodeMirror's standard text behavior.
 
 | Shortcut | Action |
 | --- | --- |
@@ -174,15 +144,11 @@ UTF-8 files (with or without BOM) and UTF-16 files with a BOM retain their encod
 
 Saves write a sibling temporary file and replace the destination, requesting an atomic move where supported. A save failure keeps the buffer dirty. External file changes are checked while a document is visible and again before saving; overwriting an externally changed document requires confirmation. Reload file reads the new contents after confirming any unsaved changes.
 
-Lexer and parser grammar file paths, automatic reload, indentation width, font, colors, ligatures, search case preference, and last directory are stored in `ElogEditor.json` inside the application's configuration directory. The editor's web resources (`editor.html`, CodeMirror, bridge scripts) are read from `data/elog_editor` relative to the working directory; the directory is configurable in Options → ElogEditor. Project registrations are stored separately in `ElogProjects.json`.
+Options → ElogEditor holds the ElogIdeWeb server URL, the projects file, tab width, line spacing, analysis delay, search case preference, editor font, ligatures, the syntax colours, the last directory, and the editor resource directory. They are stored in `ElogEditor.json` inside the application's configuration directory. The editor's web resources (`editor.html`, CodeMirror, `editor_bridge.js`, `editor_assistance.js`) are read from `data/elog_editor` relative to the working directory, configurable through the resource directory option; a setting still naming the old `../elog_ide/data/elog_editor` location is moved here automatically. ElogIdeWeb serves the same files for its browser page, so editing behaviour is shared. Project registrations are stored separately in `ElogProjects.json`.
 
 ## Developer verification
 
-`com.sodol.japp.cli_util_apps.test.ElogAssistanceChecks` contains headless checks for custom grammar file paths, completion and navigation, scope boundaries, package names, unsaved buffers, multiple source directories, overlapping and nested project directories, shared syslib, external changes, and configuration migration and persistence. It uses this project's bundled grammars and temporary source fixtures, opens no windows, and writes a dated report under `test_reports/`. Running it requires the permission specified in `CLAUDE.md`.
-
-Compile through the MCP `compile` tool with `mode=ant` from the elog_ide directory. Both check classes resolve fixtures against the elog_ide working directory. The headless utility is `src/main/java/com/sodol/japp/cli_util_apps/test/ElogEditorChecks.java`. It checks interpreted grammar loading and replacement, invalid grammar rejection, Unicode offsets, the current Omega system library, byte-preserving saves, external modifications, and failed saves. It creates temporary fixtures and a dated report under `test_reports/`.
-
-The repository's `CLAUDE.md` requires permission before running tests or applications. Headless checks do not exercise SWT event ordering or keyboard behavior; those require a separate interactive editor check.
+The language side is checked in elog_ide: `ElogIdeWebChecks` exercises every route of the service, and `AstraChecks` the Astra engine's analysis, assistance, checks and runs. This project has no headless ElogEditor check; the frames need SWT and a WebView2. The repository's `CLAUDE.md` requires permission before running tests or applications.
 
 After approval, check collaboration in a separate application instance with temporary files:
 
@@ -193,6 +159,7 @@ After approval, check collaboration in a separate application instance with temp
 5. Modify the temporary file externally, including in a background tab. Confirm automatic reload and marker clearing, immediate reload before a highlight call, and no Undo of external changes. Temporarily remove the file or write invalid UTF-8; confirm the last good buffer survives and polling recovers after restoration.
 6. Switch sessions and modes; close and reopen the document, then restart the test instance. Confirm per-file settings restore, unavailable sessions do not retarget, and user-mode MCP file protection is released on mode change and close.
 7. Change app and editor font sizes and resize the editor panel. Check toolbar wrapping, line numbers, and full-row painting.
+8. Stop ElogIdeWeb while a document is open. Confirm editing and saving continue, the status line reports the service as unreachable, and colours and assistance return once it is started again.
 
 For highlight responses, compare `rowText` with the actual highlighted row, including indentation, trailing spaces, Unicode, empty rows, external reloads, and `reveal:false`. Clearing must return `rowText:null`.
 

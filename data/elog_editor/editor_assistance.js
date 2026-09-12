@@ -19,9 +19,11 @@ function elogAssistanceSetup() {
     });
     cm.on('changes', function () {
         elogAssistVersion++;
-        elogDismissAssistance();
+        if (!elogAssistRefilter()) elogDismissAssistance();
     });
-    cm.on('cursorActivity', elogDismissAssistance);
+    cm.on('cursorActivity', function () {
+        if (!elogAssistRefilter()) elogDismissAssistance();
+    });
     cm.on('scroll', elogDismissAssistance);
     cm.on('blur', function () {
         setTimeout(function () {
@@ -37,6 +39,8 @@ function elogAssistanceSetup() {
         if (!line.endsWith('.') && (!word || word[0].length < 2)) return;
         elogAssistInputTimer = setTimeout(function () {
             elogAssistInputTimer = null;
+            // A completion popup that followed the typing already shows the narrowed list.
+            if (elogAssistPopup && elogAssistResponse && elogAssistResponse.kind === 'complete') return;
             elogRequestAssistance('complete', null, true);
         }, 200);
     });
@@ -130,21 +134,16 @@ function elogShowAssistance(response) {
     var list = document.createElement('div');
     list.className = 'elog-assistance-list';
     list.setAttribute('role', 'listbox');
-    response.items.forEach(function (item, index) {
-        var row = document.createElement('div');
-        row.className = 'elog-assistance-item';
-        row.setAttribute('role', 'option');
-        row.textContent = item.label;
-        row.title = item.detail;
-        row.addEventListener('mouseenter', function () { elogSelectAssistance(index); });
-        row.addEventListener('click', function () { elogAcceptAssistance(index); });
-        list.appendChild(row);
-    });
     popup.appendChild(list);
     var detail = document.createElement('div');
     detail.className = 'elog-assistance-detail';
-    detail.textContent = response.items.length ? response.items[0].detail : '';
     popup.appendChild(detail);
+    if (response.kind === 'complete') {
+        // The full answer is kept so typing inside the word narrows the list without another request.
+        response.allItems = response.items;
+        response.prefix = cm.getRange(cm.posFromIndex(response.from), cm.posFromIndex(response.to));
+    }
+    elogRenderAssistanceItems();
     if (response.message) {
         var message = document.createElement('div');
         message.className = 'elog-assistance-message';
@@ -167,6 +166,52 @@ function elogShowAssistance(response) {
     if (response.kind === 'complete') elogAssistKeys.Tab = function () { elogAcceptAssistance(elogAssistSelected); };
     if (response.kind === 'hover' && pending.automatic) elogAssistKeys = { 'Esc': elogDismissAssistance };
     cm.addKeyMap(elogAssistKeys);
+}
+
+/** Fill the popup's list from the response's current items; the detail line shows the first item. */
+function elogRenderAssistanceItems() {
+    var list = elogAssistPopup.querySelector('.elog-assistance-list');
+    while (list.firstChild) list.removeChild(list.firstChild);
+    elogAssistResponse.items.forEach(function (item, index) {
+        var row = document.createElement('div');
+        row.className = 'elog-assistance-item';
+        row.setAttribute('role', 'option');
+        row.textContent = item.label;
+        row.title = item.detail;
+        row.addEventListener('mouseenter', function () { elogSelectAssistance(index); });
+        row.addEventListener('click', function () { elogAcceptAssistance(index); });
+        list.appendChild(row);
+    });
+    elogAssistPopup.querySelector('.elog-assistance-detail').textContent =
+        elogAssistResponse.items.length ? elogAssistResponse.items[0].detail : '';
+}
+
+/**
+ * A completion popup follows typing inside its word, as in IDEA: the list narrows to the text
+ * between the word start and the caret, case-insensitively, and the accepted range grows with it.
+ * Returns false when the popup must close: no completion popup, a selection, the caret left the
+ * word's line or start, a non-word character was typed, or nothing matches any more.
+ */
+function elogAssistRefilter() {
+    if (!elogAssistPopup || !elogAssistResponse || elogAssistResponse.kind !== 'complete') return false;
+    var from = cm.posFromIndex(elogAssistResponse.from);
+    var head = cm.getCursor('head');
+    if (cm.somethingSelected() || head.line !== from.line || head.ch < from.ch) return false;
+    var prefix = cm.getRange(from, head);
+    if (!/^[\p{L}\p{M}\p{N}_$]*$/u.test(prefix)) return false;
+    var lower = prefix.toLowerCase();
+    var items = elogAssistResponse.allItems.filter(function (item) {
+        return item.label.toLowerCase().indexOf(lower) === 0;
+    });
+    if (!items.length) return false;
+    elogAssistResponse.to = cm.indexFromPos(head);
+    elogAssistResponse.version = elogAssistVersion;
+    if (prefix === elogAssistResponse.prefix) return true;
+    elogAssistResponse.prefix = prefix;
+    elogAssistResponse.items = items;
+    elogRenderAssistanceItems();
+    elogSelectAssistance(0);
+    return true;
 }
 
 function elogSelectAssistance(index) {
