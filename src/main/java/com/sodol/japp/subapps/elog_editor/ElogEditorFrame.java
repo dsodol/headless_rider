@@ -173,7 +173,8 @@ public class ElogEditorFrame extends ContentFrame implements DS_SingleRowCfg, Ed
     private int assistanceRequestId = -1;
     private int assistanceResultId = -1;
     private List<AssistResult.Item> assistanceItems = List.of();
-    private String preferredAssistanceProject = "";
+    /** Persisted with the document settings, so a restored tab keeps the project it was opened from. */
+    @DS_ORM private String preferredAssistanceProject = "";
     private int pendingSelectionEnd = -1;
 
     public ElogEditorFrame(ElogEditorSubapp owner, Path path, ElogFile.Contents contents) {
@@ -740,6 +741,7 @@ public class ElogEditorFrame extends ContentFrame implements DS_SingleRowCfg, Ed
     void setAssistanceProjectId(String projectId) {
         if (projectId == null || projectId.equals(preferredAssistanceProject)) return;
         preferredAssistanceProject = projectId;
+        saveDocumentSettings();
         updateStatus();
     }
 

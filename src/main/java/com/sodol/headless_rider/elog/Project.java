@@ -58,7 +58,9 @@ public record Project(String id, String name, List<Path> roots, Path syslib, Str
     /**
      * The project giving {@code file} its context: the preferred project when it contains the file,
      * otherwise the first registered project containing it, otherwise the preferred project when the
-     * file lies in its syslib (navigation into the library keeps the originating context), else null.
+     * file lies in its syslib (navigation into the library keeps the originating context), otherwise
+     * the first project whose syslib holds it, else null. Pass projects with their syslib filled in
+     * (the host default applied) so library files of such projects resolve.
      */
     public static Project forFile(List<Project> projects, Path file, String preferredId) {
         Project first = null;
@@ -68,9 +70,12 @@ public record Project(String id, String name, List<Path> roots, Path syslib, Str
             if (first == null) first = project;
         }
         if (first != null) return first;
+        Project library = null;
         for (Project project : projects) {
-            if (project.id().equals(preferredId) && project.references(file)) return project;
+            if (!project.references(file)) continue;
+            if (project.id().equals(preferredId)) return project;
+            if (library == null) library = project;
         }
-        return null;
+        return library;
     }
 }

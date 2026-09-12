@@ -326,14 +326,23 @@ public class ElogEditorSubapp extends Subapp implements DS_SingleRowCfg, McpTool
         return String.join("\n", errors);
     }
 
+    /** The registrations with the service's default syslib filled in, so library files find their project. */
+    private List<Project> effectiveProjects() {
+        Path defaultSyslib = defaultSyslibDir();
+        if (defaultSyslib == null) return projects;
+        List<Project> result = new ArrayList<>();
+        for (Project project : projects) result.add(project.syslib() == null ? project.withSyslib(defaultSyslib) : project);
+        return List.copyOf(result);
+    }
+
     String projectStatus(Path file, String preferredId) {
-        Project project = Project.forFile(projects, file, preferredId);
+        Project project = Project.forFile(effectiveProjects(), file, preferredId);
         if (project == null) return "Standalone";
         return project.name() + " — " + projectStatus(project);
     }
 
     String contextProjectId(Path file, String preferredId) {
-        Project project = Project.forFile(projects, file, preferredId);
+        Project project = Project.forFile(effectiveProjects(), file, preferredId);
         return project == null ? "" : project.id();
     }
 
