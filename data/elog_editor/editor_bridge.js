@@ -71,6 +71,8 @@ function setupElogEditor() {
         }
     });
 
+    cm.addKeyMap(elogBracketKeys());
+
     cm.on('changes', function () {
         elogClearHighlight();
         elogSelectionHistory = [];
@@ -335,6 +337,149 @@ function elogReplaceAll(request) {
     });
     cm.setCursor(cm.posFromIndex(Math.min(caret, cm.getValue().length)));
     return { count: count };
+}
+
+// =========================================================================
+// Bracket completion (IDEA-like), with the Elog sentence terminator
+// =========================================================================
+
+/**
+ * Character bindings: an opener inserts its pair or wraps the selection, a closer or ';' already
+ * ahead is stepped over, Backspace inside an empty pair removes both. Each handler returns
+ * CodeMirror.Pass when it does not apply, so the character is inserted as typed.
+ */
+function elogBracketKeys() {
+    var keys = { 'Backspace': backspacePair };
+    for (var i = 0; i < OPENING.length; i++) {
+        keys["'" + OPENING.charAt(i) + "'"] = openerTyped(OPENING.charAt(i), CLOSING.charAt(i));
+        keys["'" + CLOSING.charAt(i) + "'"] = closerTyped(CLOSING.charAt(i));
+    }
+    keys["';'"] = closerTyped(';');
+    return keys;
+}
+
+function openerTyped(open, close) {
+    return function () {
+        if (elogReadOnly) return CodeMirror.Pass;
+        if (cm.somethingSelected()) {
+            var from = cm.getCursor('from');
+            var selected = cm.getSelection();
+            cm.operation(function () {
+                cm.replaceSelection(open + selected + close, 'around', '+input');
+                var start = cm.indexFromPos(from) + 1;
+                cm.setSelection(cm.posFromIndex(start), cm.posFromIndex(start + selected.length));
+            });
+            return;
+        }
+        var cursor = cm.getCursor();
+        var line = cm.getLine(cursor.line);
+        var next = line.charAt(cursor.ch);
+        if (next !== '' && !/\s/.test(next) && CLOSING.indexOf(next) < 0 && next !== ';' && next !== ',') return CodeMirror.Pass;
+        var context = elogContextAt(cm.indexFromPos(cursor));
+        if (context.inComment || context.inString) return CodeMirror.Pass;
+        // A sentence ends with ';' at top level and inside every bracket group; call arguments do not.
+        var endsSentence = /^\s*$/.test(line.substring(cursor.ch)) && (context.bracket === null || !context.bracket.call);
+        cm.operation(function () {
+            cm.replaceRange(open + close + (endsSentence ? ';' : ''), cursor, cursor, '+input');
+            cm.setCursor({ line: cursor.line, ch: cursor.ch + 1 });
+        });
+    };
+}
+
+function closerTyped(close) {
+    return function () {
+        if (elogReadOnly || cm.somethingSelected()) return CodeMirror.Pass;
+        var cursor = cm.getCursor();
+        if (cm.getLine(cursor.line).charAt(cursor.ch) !== close) return CodeMirror.Pass;
+        cm.setCursor({ line: cursor.line, ch: cursor.ch + 1 });
+    };
+}
+
+function backspacePair() {
+    if (elogReadOnly || cm.somethingSelected()) return CodeMirror.Pass;
+    var cursor = cm.getCursor();
+    if (cursor.ch === 0) return CodeMirror.Pass;
+    var line = cm.getLine(cursor.line);
+    var index = OPENING.indexOf(line.charAt(cursor.ch - 1));
+    if (index < 0 || line.charAt(cursor.ch) !== CLOSING.charAt(index)) return CodeMirror.Pass;
+    cm.replaceRange('', { line: cursor.line, ch: cursor.ch - 1 }, { line: cursor.line, ch: cursor.ch + 1 }, '+delete');
+}
+
+/**
+ * Lexical context of an offset, following the Astra lexer: line, block and backtick comments,
+ * double- and single-quoted strings ending at a line break, and the innermost open bracket before
+ * the offset. A bracket is a call when its opener directly follows a name, number, string, package
+ * root or closing bracket ('(' '[' '⟪' only); otherwise it is a group containing sentences.
+ */
+function elogContextAt(offset) {
+    var text = cm.getValue();
+    var stack = [];
+    var previous = 'none';
+    var i = 0;
+    while (i < offset) {
+        var c = text.charAt(i);
+        if (c === '/' && text.charAt(i + 1) === '/') {
+            var eol = lineBreakFrom(text, i);
+            if (eol >= offset) return { inComment: true, inString: false, bracket: null };
+            i = eol;
+            continue;
+        }
+        if (c === '/' && text.charAt(i + 1) === '*') {
+            var close = text.indexOf('*/', i + 2);
+            if (close < 0 || close + 2 > offset) return { inComment: true, inString: false, bracket: null };
+            i = close + 2;
+            continue;
+        }
+        if (c === '`') {
+            var j = i + 1;
+            while (j < text.length && text.charAt(j) !== '`' && !isLineBreak(text.charAt(j))) j++;
+            if (j >= offset) return { inComment: true, inString: false, bracket: null };
+            i = text.charAt(j) === '`' ? j + 1 : j;
+            continue;
+        }
+        if (c === '"' || c === "'") {
+            var k = i + 1;
+            var terminated = false;
+            while (k < text.length) {
+                var d = text.charAt(k);
+                if (isLineBreak(d)) break;
+                if (d === '\\' && k + 1 < text.length && !isLineBreak(text.charAt(k + 1))) { k += 2; continue; }
+                k++;
+                if (d === c) { terminated = true; break; }
+            }
+            if (terminated ? k > offset : k >= offset) return { inComment: false, inString: true, bracket: null };
+            i = k;
+            previous = 'primary';
+            continue;
+        }
+        if (/[\p{L}\p{M}\p{N}_$◆]/u.test(c)) {
+            var m = i;
+            while (m < text.length && /[\p{L}\p{M}\p{N}_$◆]/u.test(text.charAt(m))) m++;
+            previous = c === '$' && text.substring(i, m) !== '$root' ? 'keyword' : 'primary';
+            i = m;
+            continue;
+        }
+        if (OPENING.indexOf(c) >= 0) {
+            stack.push({ open: c, call: previous === 'primary' && c !== '{' && c !== '«' });
+            previous = 'other';
+        } else if (CLOSING.indexOf(c) >= 0) {
+            if (stack.length) stack.pop();
+            previous = 'primary';
+        } else if (!/\s/.test(c)) {
+            previous = 'other';
+        }
+        i++;
+    }
+    return { inComment: false, inString: false, bracket: stack.length ? stack[stack.length - 1] : null };
+}
+
+function isLineBreak(c) {
+    return c === '\n' || c === '\r';
+}
+
+function lineBreakFrom(text, index) {
+    while (index < text.length && !isLineBreak(text.charAt(index))) index++;
+    return index;
 }
 
 // =========================================================================

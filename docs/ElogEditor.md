@@ -166,6 +166,8 @@ Commands follow the default IntelliJ IDEA Windows keymap for the supported editi
 
 Search is literal and offers Match case, Replace, and Replace all. This version does not include multiple carets, folding, or a language formatter.
 
+Brackets complete as in IntelliJ IDEA. Typing `(`, `[`, `{`, `⟪` or `«` inserts the pair with the caret inside when the next character is a line end, whitespace, a closing bracket, `;` or `,`; with a selection it wraps the selection. Typing a closing bracket, or `;`, that is already ahead of the caret steps over it. Backspace between an empty pair removes both. Nothing is paired inside a comment or a string literal. When nothing follows on the line and the caret is not inside call arguments, `;` is appended after the closing bracket, because an Elog sentence ends with `;` at top level and inside every bracket group: `ch, Character(ch) -> {` becomes `{};` and Enter inside gives the block ending in `};`. The call test is the Astra parser's: an opener directly after a name, number, string, `◆` or closing bracket is a call, and `{` and `«` are never calls. The same script serves ElogIdeWeb's page.
+
 ## Files and settings
 
 UTF-8 files (with or without BOM) and UTF-16 files with a BOM retain their encoding, BOM, and existing line endings. New documents use UTF-8 without BOM and CRLF. Inserted lines use the opened document's first line delimiter. Invalid encoded input is reported instead of silently replaced.
