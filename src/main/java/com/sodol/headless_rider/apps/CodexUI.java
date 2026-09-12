@@ -13,7 +13,8 @@ public class CodexUI extends BaseApp {
         if (className.equals("com.sodol.japp.subapps.codex_ui.CodexUiSubapp")) {
             return true;
         }
-        return false;
+        return className.equals("com.sodol.japp.subapps.elog_ide_client.ElogIdeClientSubapp")
+                || className.equals("com.sodol.japp.subapps.elog_editor.ElogEditorSubapp");
     }
 
     public static void main(String[] args) {
