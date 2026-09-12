@@ -47,9 +47,11 @@ modification time changed; nothing about projects goes over HTTP.
 
 ElogIdeWeb server URL, projects file, tab width, line spacing, analysis delay, match case, editor
 font, ligatures, the six syntax colours, last directory, and the editor resource directory. The
-resources (editor.html, the bridge scripts, CodeMirror) are shared with ElogIdeWeb's page and stay
-in the elog_ide project; the default points at `../elog_ide/data/elog_editor` relative to the working
-directory.
+resources (editor.html, the bridge scripts, CodeMirror) live here in `data/elog_editor`; ElogIdeWeb
+serves the same files for its browser page (its Options → Editor resource directory defaults to
+`../headless_rider/data/elog_editor`). Editor behaviour, keys and the MCP guided reading are
+described in `docs/ElogEditor.md`, brought over with the editor; its sections on in-process grammar
+handling and the port 9600 API describe the old ElogIDE and no longer apply.
 
 ## Files
 

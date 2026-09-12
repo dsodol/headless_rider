@@ -71,8 +71,8 @@ public class ElogEditorSubapp extends Subapp implements DS_SingleRowCfg, McpTool
     @DS_ORM protected String numberColor = "#1750A5";
     @DS_ORM protected String operatorColor = "#505050";
     @DS_ORM protected String lastDirectory = "";
-    /** Directory holding editor.html, editor_bridge.js and the CodeMirror files; the elog_ide project keeps them. */
-    @DS_ORM protected String editorResourceDirectory = "../elog_ide/data/elog_editor";
+    /** Directory holding editor.html, editor_bridge.js and the CodeMirror files; ElogIdeWeb serves the same files for its page. */
+    @DS_ORM protected String editorResourceDirectory = "data/elog_editor";
 
     private final ElogWebClient client = new ElogWebClient(this::serverUrl);
     private final Map<Path, ElogEditorFrame> openFiles = new LinkedHashMap<>();
@@ -108,6 +108,12 @@ public class ElogEditorSubapp extends Subapp implements DS_SingleRowCfg, McpTool
     public void initSubapp() {
         loadCfg(settingsPath());
         tabWidth = Math.max(1, Math.min(tabWidth, 16));
+        if ("../elog_ide/data/elog_editor".equals(editorResourceDirectory)) {
+            // The resources moved into this project on 2026-09-12; settings written before then still name the old place.
+            editorResourceDirectory = "data/elog_editor";
+            saveCfg(settingsPath());
+            log.info("Editor resource directory setting moved to {}", editorResourceDirectory);
+        }
         loadProjects();
         active = true;
         projectsFrame.refresh();
