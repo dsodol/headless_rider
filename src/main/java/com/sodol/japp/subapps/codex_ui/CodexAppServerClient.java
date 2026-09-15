@@ -20,7 +20,6 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
-import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 
 /**
@@ -48,6 +47,7 @@ public class CodexAppServerClient {
     private final Consumer<JsonNode> onNotification;
     private final Consumer<String> onFatal;     // called once when the connection dies; may be null
 
+    private final Consumer<JsonNode> onServerRequest;
     private final AtomicLong idSeq = new AtomicLong(1);
     private final Map<Long, CompletableFuture<JsonNode>> pending = new ConcurrentHashMap<>();
     private final AtomicBoolean alive = new AtomicBoolean(false);
@@ -65,6 +65,13 @@ public class CodexAppServerClient {
      * @param onFatal        called once if/when the connection dies; may be null
      */
     public CodexAppServerClient(String label, Consumer<JsonNode> onNotification, Consumer<String> onFatal) {
+        this(label, onNotification, onFatal, null);
+    }
+
+    /** Server requests retain their original numeric or string id. Handlers must reply off the UI thread. */
+    public CodexAppServerClient(String label, Consumer<JsonNode> onNotification, Consumer<String> onFatal,
+                                Consumer<JsonNode> onServerRequest) {
+        this.onServerRequest = onServerRequest;
         this.label = label == null ? "codex-app-server" : label;
         this.onNotification = onNotification;
         this.onFatal = onFatal;
@@ -83,6 +90,7 @@ public class CodexAppServerClient {
     public synchronized boolean start(List<String> command, Path cwd, Map<String, String> env) {
         if (alive.get()) return true;
         try {
+            fatalFired.set(false);
             ProcessBuilder pb = new ProcessBuilder(command);
             if (cwd != null) pb.directory(cwd.toFile());
             if (env != null) pb.environment().putAll(env);
@@ -119,10 +127,14 @@ public class CodexAppServerClient {
         alive.set(false);
         try {
             if (process != null) {
+                List<ProcessHandle> children = process.descendants().toList();
+                for (ProcessHandle child : children.reversed()) child.destroy();
                 process.destroy();
                 if (!process.waitFor(2, TimeUnit.SECONDS)) {
                     process.destroyForcibly();
                 }
+                for (ProcessHandle child : children.reversed()) if (child.isAlive()) child.destroyForcibly();
+                if (readerThread != null && readerThread != Thread.currentThread()) readerThread.join(2000);
             }
         } catch (Exception ignored) {
             // fall through to cleanup
@@ -156,6 +168,9 @@ public class CodexAppServerClient {
         }
         long id = idSeq.getAndIncrement();
         pending.put(id, future);
+        future.whenComplete(new java.util.function.BiConsumer<JsonNode, Throwable>() {
+            @Override public void accept(JsonNode response, Throwable error) { pending.remove(id, future); }
+        });
 
         ObjectNode msg = MAPPER.createObjectNode();
         msg.put("id", id);
@@ -181,6 +196,21 @@ public class CodexAppServerClient {
         msg.put("method", method);
         msg.set("params", params != null ? params : MAPPER.createObjectNode());
         return writeLine(msg);
+    }
+
+    /** Reply to an app-server approval, user-input or elicitation request. */
+    public boolean respond(JsonNode id, JsonNode result) {
+        ObjectNode message = obj();
+        message.set("id", id);
+        message.set("result", result == null ? obj() : result);
+        return isAlive() && writeLine(message);
+    }
+
+    public boolean respondError(JsonNode id, int code, String message) {
+        ObjectNode response = obj();
+        response.set("id", id);
+        response.putObject("error").put("code", code).put("message", message);
+        return isAlive() && writeLine(response);
     }
 
     private boolean writeLine(ObjectNode msg) {
@@ -249,10 +279,13 @@ public class CodexAppServerClient {
             }
 
             if (hasMethod && hasId) {
-                // Server-initiated request. With read-only tools and pre-approved MCP calls the
-                // observer should not receive these; log so we notice if that assumption breaks.
-                log.info("[{}] unhandled server request '{}' (ignored)", label,
-                        node.get("method").asText());
+                try {
+                    if (onServerRequest != null) onServerRequest.accept(node);
+                    else respondError(node.get("id"), -32601, "Unsupported server request: " + node.path("method").asText());
+                } catch (RuntimeException error) {
+                    log.warn("[{}] server request handler failed", label, error);
+                    respondError(node.get("id"), -32603, "Client could not handle the request");
+                }
                 return;
             }
 
@@ -322,7 +355,4 @@ public class CodexAppServerClient {
         return arr;
     }
 
-    // Reserved for callers that want to attach a mapper-based handler without exposing MAPPER.
-    @SuppressWarnings("unused")
-    private BiConsumer<String, JsonNode> reserved;
 }

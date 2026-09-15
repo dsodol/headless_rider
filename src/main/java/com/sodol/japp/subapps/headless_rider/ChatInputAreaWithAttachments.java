@@ -114,6 +114,13 @@ public class ChatInputAreaWithAttachments extends ChatInputArea {
         return new ArrayList<>(attachedFiles);
     }
 
+    /** Restore an unsent draft, including file chips, in clients that persist attachments. */
+    public void setAttachedFiles(List<Path> paths) {
+        attachedFiles.clear();
+        for (Path path : paths) if (!attachedFiles.contains(path)) attachedFiles.add(path);
+        refreshStrip();
+    }
+
     public void clearAttachments() {
         attachedFiles.clear();
         refreshStrip();

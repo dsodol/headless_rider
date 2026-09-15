@@ -197,6 +197,7 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
                 m.content.textContent = text;
                 document.getElementById('chat').appendChild(m.root);
                 _maybeScroll(stick);
+                return m.root;
             }
             function addMsgHtml(role, roleClass, html, collapsed, meta) {
                 var stick = _atBottom();
@@ -204,6 +205,33 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
                 m.content.innerHTML = html;
                 document.getElementById('chat').appendChild(m.root);
                 _maybeScroll(stick);
+                return m.root;
+            }
+            // Stable item updates for database transcripts and live app-server events.
+            var _transcriptItems = Object.create(null);
+            function upsertTranscriptItem(id, render) {
+                var stick = _atBottom();
+                var scrollX = window.scrollX, scrollY = window.scrollY;
+                var old = _transcriptItems[id];
+                var parent = old && old.parentNode;
+                var body = old && old.querySelector('.content, .tool-body');
+                var hidden = body && body.style.display === 'none';
+                // A tool update replaces its input while retaining already-rendered output.
+                var results = old ? Array.from(old.querySelectorAll('.tool-result')) : [];
+                var current = render();
+                if (!current) return;
+                _transcriptItems[id] = current;
+                if (parent && parent.isConnected) parent.replaceChild(current, old);
+                else if (old) old.remove();
+                body = current.querySelector('.content, .tool-body');
+                if (old && body && (body.style.display === 'none') !== !!hidden) {
+                    var header = current.querySelector('.msg-header, .tool-header');
+                    if (header) header.click();
+                }
+                var toolBody = current.querySelector('.tool-body');
+                if (toolBody) results.forEach(function(result) { toolBody.appendChild(result); });
+                if (stick) _maybeScroll(true);
+                else window.scrollTo(scrollX, scrollY);
             }
             function startStream(meta) {
                 var stick = _atBottom();
@@ -322,6 +350,7 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
                 var stick = _atBottom();
                 document.getElementById('chat').appendChild(d);
                 _maybeScroll(stick);
+                return d;
             }
             function addToolResult(toolUseId, resultText, isError, meta) {
                 var block = document.getElementById('tool-' + toolUseId);
@@ -337,8 +366,9 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
                         sep.appendChild(mt);
                     }
                     body.appendChild(sep);
+                    return sep;
                 } else {
-                    addMsg('Tool Result:', 'role-tool', resultText, false, meta);
+                    return addMsg('Tool Result:', 'role-tool', resultText, false, meta);
                 }
             }
             function addTaskStatus(text) {

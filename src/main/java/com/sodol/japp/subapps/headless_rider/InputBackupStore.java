@@ -45,7 +45,8 @@ public class InputBackupStore {
     public enum Kind {
         HR("hr", "HR"),
         CC_UI("cc", "CC UI"),
-        CODEX("codex", "Codex");
+        CODEX("codex", "Codex"),
+        UCAI("ucai", "UCAI");
 
         public final String tag;
         public final String label;
@@ -70,7 +71,7 @@ public class InputBackupStore {
 
     // <timestamp>_<kind>_d<frame>_<seq>.txt   (kind optional: legacy files have none)
     private static final Pattern FILE_NAME = Pattern.compile(
-            "^(\\d{4}_\\d{2}_\\d{2}_\\d{2}_\\d{2}_\\d{2})_(?:([a-z]+)_)?d(\\d+)_(\\d+)\\.txt$");
+            "^(\\d{4}_\\d{2}_\\d{2}_\\d{2}_\\d{2}_\\d{2})_(?:([a-z]+)_)?d(\\d+)_(\\d+)(?:_[a-f0-9-]+)?\\.txt$");
 
     /** One backup file, already read. */
     public record Entry(LocalDateTime time, Kind kind, int frameNumber, int seq, Path file, String text) {
@@ -118,7 +119,7 @@ public class InputBackupStore {
             Path dir = app.getWorkingDirectory().resolve(BACKUP_DIR);
             Files.createDirectories(dir);
             String timestamp = LocalDateTime.now().format(Globals.FILENAME_TIMESTAMP_FORMAT);
-            Path file = dir.resolve(timestamp + "_" + kind.tag + "_d" + displayNumber + "_" + (++seq) + ".txt");
+            Path file = dir.resolve(timestamp + "_" + kind.tag + "_d" + displayNumber + "_" + (++seq) + "_" + java.util.UUID.randomUUID() + ".txt");
             Files.writeString(file, text, StandardCharsets.UTF_8);
             log.trace("{} #{} input backed up to {}", kind.label, displayNumber, file.getFileName());
         } catch (IOException e) {

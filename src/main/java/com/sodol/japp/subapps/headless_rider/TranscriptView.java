@@ -19,6 +19,9 @@ import java.lang.invoke.MethodHandles;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ThreadFactory;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 
@@ -35,6 +38,9 @@ import java.util.function.Supplier;
  * the "no transcript yet" note, the one-shot snap-to-bottom on first reveal, and the
  * font-change rebuild. Entries are {@link CcTranscriptReader.Entry} records regardless of
  * which agent produced them.</p>
+ *
+ * <p>Database and live-event clients supply an {@link IncrementalSource} instead. Its reads
+ * run off SWT, return a storage cursor and stable item updates, and use the same renderer.
  *
  * <p>Polling starts automatically once the WebView2 is ready and stops when the view is
  * disposed; {@link #stopPolling()} is exposed for an early stop on frame close.</p>
@@ -62,6 +68,20 @@ public class TranscriptView extends Composite {
         }
     }
 
+    /** Storage-neutral incremental source. All reads run on a dedicated worker, never on SWT. */
+    public interface IncrementalSource {
+        Batch read(long cursor, boolean showAll) throws Exception;
+    }
+
+    /** An id identifies a displayed item across deltas, final events and native-thread replay. */
+    public record Update(String id, CcTranscriptReader.Entry entry) { }
+    public record Batch(List<Update> updates, long cursor) { }
+
+    private final IncrementalSource incrementalSource;
+    private final ExecutorService reader;
+    private boolean reading;
+    private long generation;
+    private String lastReadError;
     private final App app;
     private final Source source;
     private final String assistantLabel;
@@ -87,9 +107,27 @@ public class TranscriptView extends Composite {
      */
     public TranscriptView(Composite parent, App app, Source source, String assistantLabel,
                           boolean showAll, Consumer<Boolean> onShowAllChanged) {
+        this(parent, app, source, null, assistantLabel, showAll, onShowAllChanged);
+    }
+
+    public TranscriptView(Composite parent, App app, IncrementalSource source, String assistantLabel,
+                          boolean showAll, Consumer<Boolean> onShowAllChanged) {
+        this(parent, app, null, source, assistantLabel, showAll, onShowAllChanged);
+    }
+
+    private TranscriptView(Composite parent, App app, Source source, IncrementalSource incrementalSource,
+                           String assistantLabel, boolean showAll, Consumer<Boolean> onShowAllChanged) {
         super(parent, SWT.NONE);
         this.app = app;
         this.source = source;
+        this.incrementalSource = incrementalSource;
+        reader = incrementalSource == null ? null : Executors.newSingleThreadExecutor(new ThreadFactory() {
+            @Override public Thread newThread(Runnable work) {
+                Thread thread = new Thread(work, "transcript-reader");
+                thread.setDaemon(true);
+                return thread;
+            }
+        });
         this.assistantLabel = assistantLabel;
         this.showAll = showAll;
         this.onShowAllChanged = onShowAllChanged;
@@ -137,7 +175,13 @@ public class TranscriptView extends Composite {
             });
         });
 
-        addDisposeListener(e -> polling = false);
+        addDisposeListener(new org.eclipse.swt.events.DisposeListener() {
+            @Override public void widgetDisposed(org.eclipse.swt.events.DisposeEvent event) {
+                polling = false;
+                generation++;
+                if (reader != null) reader.shutdownNow();
+            }
+        });
     }
 
     public boolean isShowAll() {
@@ -153,11 +197,14 @@ public class TranscriptView extends Composite {
     public void reload() {
         if (isDisposed() || webView.isDisposed()) return;
         pageReady = false;
+        generation++;
+        lastReadError = null;
         linkedPaths = null;
+        final long expectedGeneration = generation;
         String html = HeadlessRiderFrame.buildMessagesHtml(app).replace("</body>",
                 "<script>" + TrackedFileLinks.SCRIPT + "installTrackedFileLinks();</script></body>");
         webView.navigateToString(html, () -> {
-            if (isDisposed() || webView.isDisposed()) return;
+            if (isDisposed() || webView.isDisposed() || expectedGeneration != generation) return;
             file = null;
             offset = 0;
             noneShown = false;
@@ -202,7 +249,7 @@ public class TranscriptView extends Composite {
         if (!polling || isDisposed()) return;
         Display display = getDisplay();
         if (display == null || display.isDisposed()) return;
-        display.timerExec((int) POLL_MS, () -> {
+        display.timerExec(incrementalSource == null ? (int) POLL_MS : 250, () -> {
             if (!polling || isDisposed()) return;
             refreshFileLinks();
             consumeNewLines();
@@ -217,6 +264,8 @@ public class TranscriptView extends Composite {
      */
     private void consumeNewLines() {
         if (isDisposed() || webView.isDisposed() || !pageReady) return;
+
+        if (incrementalSource != null) { consumeIncremental(); return; }
 
         if (file == null) {
             file = source.locate();
@@ -244,33 +293,75 @@ public class TranscriptView extends Composite {
         }
     }
 
+    private void consumeIncremental() {
+        if (reading || reader.isShutdown()) return;
+        reading = true;
+        final long expectedGeneration = generation;
+        final long from = offset;
+        final boolean all = showAll;
+        final Display display = getDisplay();
+        reader.submit(new Runnable() {
+            @Override public void run() {
+                Batch batch = null;
+                Exception failure = null;
+                try { batch = incrementalSource.read(from, all); }
+                catch (Exception error) { failure = error; }
+                final Batch result = batch;
+                final Exception error = failure;
+                if (display.isDisposed()) return;
+                display.asyncExec(new Runnable() {
+                    @Override public void run() {
+                        reading = false;
+                        if (isDisposed() || expectedGeneration != generation || !pageReady) return;
+                        if (error != null) {
+                            String message = "Failed to read transcript: " + error.getMessage();
+                            if (!message.equals(lastReadError)) {
+                                log.warn("Incremental transcript read failed", error);
+                                exec("upsertTranscriptItem('__read_error',function(){return addMsg('Error:', 'role-error', "
+                                        + HeadlessRiderFrame.toJs(message) + ");})");
+                                lastReadError = message;
+                            }
+                            return;
+                        }
+                        if (lastReadError != null) {
+                            exec("if(_transcriptItems.__read_error){_transcriptItems.__read_error.remove();delete _transcriptItems.__read_error;}");
+                            lastReadError = null;
+                        }
+                        for (Update update : result.updates()) {
+                            exec("upsertTranscriptItem(" + HeadlessRiderFrame.toJs(update.id())
+                                    + ",function(){return " + renderScript(update.entry()) + ";})");
+                        }
+                        offset = result.cursor();
+                    }
+                });
+            }
+        });
+    }
+
     /** Append a batch of entries to the WebView via the shared message JS API. */
     private void render(List<CcTranscriptReader.Entry> entries) {
-        for (CcTranscriptReader.Entry en : entries) {
-            String ts = HeadlessRiderFrame.toJs(en.meta());  // footer metadata line, or null
-            switch (en.kind()) {
-                case USER -> exec("addMsg('You:', 'role-user', "
-                        + HeadlessRiderFrame.toJs(en.text()) + ", false, " + ts + ")");
-                case ASSISTANT -> exec("addMsgHtml(" + HeadlessRiderFrame.toJs(assistantLabel) + ", 'role-assistant', "
-                        + HeadlessRiderFrame.toJs(HeadlessRiderFrame.renderMarkdown(en.text())) + ", false, " + ts + ")");
-                case THINKING -> exec("addMsg('Thinking:', 'role-assistant', "
-                        + HeadlessRiderFrame.toJs(en.text()) + ", false, " + ts + ")");
-                case TOOL_USE -> exec("addToolUse("
-                        + HeadlessRiderFrame.toJs(en.toolName()) + ","
-                        + HeadlessRiderFrame.toJs(en.text()) + ","
-                        + HeadlessRiderFrame.toJs(en.toolId()) + "," + ts + ")");
-                case TOOL_RESULT -> exec("addToolResult("
-                        + HeadlessRiderFrame.toJs(en.toolId()) + ","
-                        + HeadlessRiderFrame.toJs(en.text()) + "," + en.isError() + "," + ts + ")");
-                case SUMMARY -> exec("addMsg('Summary:', 'role-assistant', "
-                        + HeadlessRiderFrame.toJs(en.text()) + ", true, " + ts + ")");
-                case SYSTEM -> exec("addMsg('System:', 'role-tool', "
-                        + HeadlessRiderFrame.toJs(en.text()) + ", true, " + ts + ")");
-                case CHANNEL -> exec("addMsg("
-                        + HeadlessRiderFrame.toJs("Channel (" + en.toolName() + "):") + ", 'role-tool', "
-                        + HeadlessRiderFrame.toJs(en.text()) + ", false, " + ts + ")");
-            }
-        }
+        for (CcTranscriptReader.Entry entry : entries) exec(renderScript(entry));
+    }
+
+    private String renderScript(CcTranscriptReader.Entry en) {
+        String ts = HeadlessRiderFrame.toJs(en.meta());
+        String text = HeadlessRiderFrame.toJs(en.text());
+        return switch (en.kind()) {
+            case USER -> "addMsg('You:', 'role-user', " + text + ", false, " + ts + ")";
+            case ASSISTANT -> "addMsgHtml(" + HeadlessRiderFrame.toJs(assistantLabel) + ", 'role-assistant', "
+                    + HeadlessRiderFrame.toJs(HeadlessRiderFrame.renderMarkdown(en.text())) + ", false, " + ts + ")";
+            case THINKING -> "addMsg('Thinking:', 'role-assistant', " + text + ", false, " + ts + ")";
+            case TOOL_USE -> "addToolUse(" + HeadlessRiderFrame.toJs(en.toolName()) + "," + text + ","
+                    + HeadlessRiderFrame.toJs(en.toolId()) + "," + ts + ")";
+            case TOOL_RESULT -> "addToolResult(" + HeadlessRiderFrame.toJs(en.toolId()) + "," + text + ","
+                    + en.isError() + "," + ts + ")";
+            case SUMMARY -> "addMsg('Summary:', 'role-assistant', " + text + ", true, " + ts + ")";
+            case SYSTEM -> en.isError()
+                    ? "addMsg('Error:', 'role-error', " + text + ", false, " + ts + ")"
+                    : "addMsg('System:', 'role-tool', " + text + ", true, " + ts + ")";
+            case CHANNEL -> "addMsg(" + HeadlessRiderFrame.toJs("Channel (" + en.toolName() + "):")
+                    + ", 'role-tool', " + text + ", false, " + ts + ")";
+        };
     }
 
     /** The owner supplies the common panel's current chosen paths, without name transformations. */
