@@ -35,6 +35,7 @@ import java.util.Map;
  * https://code.claude.com/docs/en/headless
  * https://code.claude.com/docs/en/cli-reference
  */
+// Legacy HR per-message runner. New programmatic integrations use ClaudeCodeClient.
 public class ClaudeCodeSession {
     private static final Logger log = LoggerFactory.getLogger(MethodHandles.lookup().lookupClass());
 
