@@ -384,45 +384,6 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
             </html>
             """;
 
-    private static final String RAW_FONT_PLACEHOLDER = "/*RAW_FONT*/";
-    private static final String RAW_HTML_TEMPLATE = """
-            <!DOCTYPE html>
-            <html>
-            <head><style>
-                body { background: white; color: #333; margin: 0; padding: 16px; /*RAW_FONT*/ }
-                .line { margin-bottom: 6px; padding: 4px 8px; border-left: 3px solid #ddd; }
-                .line-input { border-left-color: #4a90d9; background: #f0f6ff; }
-                .line-output { border-left-color: #aaa; }
-                pre { margin: 0; white-space: pre-wrap; word-wrap: break-word; }
-            </style></head>
-            <body><div id="raw"></div>
-            <script>
-            var _stickyThreshold = 24;
-            function _atBottom() {
-                return (window.innerHeight + window.scrollY) >= (document.body.scrollHeight - _stickyThreshold);
-            }
-            function _maybeScroll(stick) {
-                if (stick) window.scrollTo(0, document.body.scrollHeight);
-            }
-            function addRaw(json, isInput) {
-                var stick = _atBottom();
-                var d = document.createElement('div');
-                d.className = 'line ' + (isInput ? 'line-input' : 'line-output');
-                var pre = document.createElement('pre');
-                try {
-                    pre.textContent = JSON.stringify(JSON.parse(json), null, 2);
-                } catch(e) {
-                    pre.textContent = json;
-                }
-                d.appendChild(pre);
-                document.getElementById('raw').appendChild(d);
-                _maybeScroll(stick);
-            }
-            </script>
-            </body>
-            </html>
-            """;
-
     @DS_ORM protected String frameUuid;
     @DS_ORM protected int displayNumber;
     @DS_ORM protected String chatName;
@@ -673,6 +634,7 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
         rawTab.setText("Raw");
         rawWebView = new DS_WebView2(tabFolder, SWT.NONE, null, getApp().getWorkingDirectory().resolve("data_runtime/webview2_userdata"));
         rawTab.setControl(rawWebView);
+        rawWebView.addMessageListener(RawMessages::copyMessage);
         rawWebView.onReady(() -> {
             if (!isDisposed() && !rawWebView.isDisposed()) {
                 getDisplay().asyncExec(() -> {
@@ -986,11 +948,6 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
         return "font-family: '" + fc.getName() + "', sans-serif; font-size: " + fc.getHeight() + "pt;";
     }
 
-    private String buildRawFontCss() {
-        FontDataCfg fc = getApp().getDefaultMonospacedFontDataCfg();
-        return "font-family: '" + fc.getName() + "', monospace; font-size: " + fc.getHeight() + "pt;";
-    }
-
     private String buildMessagesCodeFontCss() {
         FontDataCfg fc = getApp().getDefaultMonospacedFontDataCfg();
         return "font-family: '" + fc.getName() + "', monospace;";
@@ -1015,9 +972,7 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
                 .replace(MESSAGES_CODE_FONT_PLACEHOLDER, codeCss);
     }
 
-    private String buildRawHtml() {
-        return RAW_HTML_TEMPLATE.replace(RAW_FONT_PLACEHOLDER, buildRawFontCss());
-    }
+    private String buildRawHtml() { return RawMessages.html(getApp()); }
 
     private void applyFontViaJs(DS_WebView2 webView, FontDataCfg fc, String fallback) {
         String js = "document.body.style.fontFamily=\"'" + fc.getName() + "', " + fallback + "\";"
@@ -1157,7 +1112,8 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
 
     private void appendRawLine(String line, boolean isInput) {
         if (!rawReady || rawWebView.isDisposed()) return;
-        rawWebView.executeScript("addRaw(" + toJs(line) + "," + isInput + ")", null);
+        rawWebView.executeScript("addRaw(" + toJs(line) + "," + isInput + ",null,null,true,"
+                + toJs(RawMessages.format(line)) + ")", null);
     }
 
     // =========================================================================

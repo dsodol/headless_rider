@@ -8,13 +8,10 @@ import org.slf4j.LoggerFactory;
 
 import java.io.BufferedInputStream;
 import java.io.BufferedWriter;
-import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStreamWriter;
 import java.lang.invoke.MethodHandles;
-import java.nio.ByteBuffer;
-import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -77,6 +74,9 @@ public final class ClaudeCodeClient implements AutoCloseable {
     private final ExecutorService callbacks;
     private final ExecutorService completions;
     private volatile Process process;
+    private volatile Thread stdoutThread;
+    private volatile Thread stderrThread;
+    private final AgentTrace trace;
     private volatile BufferedWriter stdin;
     private volatile String sessionId;
     private volatile JsonNode initialization;
@@ -86,6 +86,9 @@ public final class ClaudeCodeClient implements AutoCloseable {
     public interface Listener {
         default void onEvent(JsonNode event) throws Exception { }
         default void onStderr(String line) { }
+        /** Serialized process/stdio observations, including internal controls and malformed frames.
+         * Enqueue promptly; callbacks can run on the native reader/writer/start/close threads. */
+        default void onTrace(JsonNode event) { }
         /** Cause is null only for an explicit close. Called once after queued events. */
         default void onClosed(Throwable cause) { }
     }
@@ -138,6 +141,7 @@ public final class ClaudeCodeClient implements AutoCloseable {
     public ClaudeCodeClient(ClaudeCodeOptions options, Listener listener) {
         this.options = Objects.requireNonNull(options).snapshot();
         this.listener = listener == null ? new Listener() { } : listener;
+        this.trace = new AgentTrace(this.listener::onTrace);
         timer = new java.util.concurrent.ScheduledThreadPoolExecutor(1, threads("claude-timeout"));
         timer.setRemoveOnCancelPolicy(true);
         writer = queue("claude-writer", this.options.writeQueueSize());
@@ -171,10 +175,15 @@ public final class ClaudeCodeClient implements AutoCloseable {
     }
     private void launch() {
         try {
-            ProcessBuilder builder = new ProcessBuilder(nativeCommand(options.command()));
+            List<String> command = options.command();
+            ProcessBuilder builder = new ProcessBuilder(nativeCommand(command));
+            Map<String, String> environment = new java.util.LinkedHashMap<>();
+            environment.put("CLAUDECODE", null);
+            environment.put("CLAUDE_CODE_ENTRYPOINT", "sdk-java");
             if (options.directory() != null) {
                 builder.directory(options.directory().toFile());
                 builder.environment().put("PWD", options.directory().toAbsolutePath().normalize().toString());
+                environment.put("PWD", builder.environment().get("PWD"));
             }
             // A child SDK process is not an interactive nested Claude session.
             builder.environment().remove("CLAUDECODE");
@@ -183,18 +192,24 @@ public final class ClaudeCodeClient implements AutoCloseable {
                 if (entry.getValue() == null) builder.environment().remove(entry.getKey());
                 else builder.environment().put(entry.getKey(), entry.getValue());
             }
+            environment.putAll(options.environment());
             builder.redirectErrorStream(false);
+            trace.launch(builder, command, environment);
             Process child = builder.start();
             synchronized (lifecycle) {
+                process = child;
+                trace.started(child);
                 if (closed.get()) {
                     destroy(child);
+                    trace.exited(child);
                     return;
                 }
-                process = child;
                 stdin = new BufferedWriter(new OutputStreamWriter(child.getOutputStream(), StandardCharsets.UTF_8));
             }
-            threads("claude-stdout").newThread(this::readLoop).start();
-            threads("claude-stderr").newThread(this::stderrLoop).start();
+            stdoutThread = threads("claude-stdout").newThread(this::readLoop);
+            stderrThread = threads("claude-stderr").newThread(this::stderrLoop);
+            stdoutThread.start();
+            stderrThread.start();
             log.info("Claude Code process started, pid={}", child.pid());
             requestInternal(options.initializeRequest(), options.controlTimeout()).whenComplete(new BiConsumer<JsonNode, Throwable>() {
                 @Override public void accept(JsonNode result, Throwable error) {
@@ -208,6 +223,7 @@ public final class ClaudeCodeClient implements AutoCloseable {
                 }
             });
         } catch (Exception e) {
+            trace.failure("launch_error", e);
             terminate(new IOException("Cannot start Claude Code: " + e.getMessage(), e));
         } finally {
             launchFinished.complete(null);
@@ -451,14 +467,18 @@ public final class ClaudeCodeClient implements AutoCloseable {
         try {
             writer.execute(new Runnable() {
                 @Override public void run() {
+                    long attempt = 0;
                     try {
                         if (guard != null && guard.cancelled.get()) throw new CancellationException("Native request cancelled");
                         if (closed.get() || stdin == null) throw new IOException("Claude Code is closed");
-                        stdin.write(line);
-                        stdin.newLine();
+                        String frame = line + System.lineSeparator();
+                        attempt = trace.writing(frame);
+                        stdin.write(frame);
                         stdin.flush();
+                        trace.written(attempt);
                         complete(result, null, null);
                     } catch (Exception e) {
+                        if (attempt != 0) trace.writeFailed(attempt, e);
                         complete(result, null, e);
                         if (!(e instanceof CancellationException)) terminate(new IOException("Claude Code stdin write failed", e));
                     } finally { writes.remove(result); }
@@ -474,7 +494,7 @@ public final class ClaudeCodeClient implements AutoCloseable {
     private void readLoop() {
         try (InputStream input = new BufferedInputStream(process.getInputStream())) {
             String line;
-            while ((line = readLine(input, options.maxLineBytes())) != null) {
+            while ((line = trace.readLine(input, options.maxLineBytes(), "stdout")) != null) {
                 if (line.isBlank()) continue;
                 JsonNode message = JSON.readTree(line);
                 if (!(message instanceof ObjectNode object) || !message.path("type").isTextual())
@@ -487,13 +507,16 @@ public final class ClaudeCodeClient implements AutoCloseable {
                 throw new IOException("Claude Code stdout ended" + (exited ? " (exit " + child.exitValue() + ")" : " while the process was still running"));
             }
         } catch (Exception e) {
+            trace.failure("stdout_error", e);
             if (!closed.get()) terminate(new IOException("Claude Code protocol failed: " + e.getMessage(), e));
+        } finally {
+            trace.lifecycle("stdout_closed");
         }
     }
     private void stderrLoop() {
         try (InputStream input = new BufferedInputStream(process.getErrorStream())) {
             String line;
-            while ((line = readLine(input, options.maxLineBytes())) != null) {
+            while ((line = trace.readLine(input, options.maxLineBytes(), "stderr")) != null) {
                 final String captured = line;
                 synchronized (stderrTail) {
                     if (stderrTail.size() == 32) stderrTail.removeFirst();
@@ -504,21 +527,12 @@ public final class ClaudeCodeClient implements AutoCloseable {
                 });
             }
         } catch (Exception e) {
+            trace.failure("stderr_error", e);
             if (!closed.get()) terminate(new IOException("Claude Code stderr read failed", e));
+        } finally {
+            trace.lifecycle("stderr_closed");
         }
     }
-    private static String readLine(InputStream stream, int maxBytes) throws IOException {
-        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
-        int value;
-        while ((value = stream.read()) != -1 && value != '\n') {
-            if (bytes.size() >= maxBytes) throw new IOException("Claude frame exceeds maxLineBytes=" + maxBytes);
-            bytes.write(value);
-        }
-        if (value == -1 && bytes.size() == 0) return null;
-        return StandardCharsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
-                .onUnmappableCharacter(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(bytes.toByteArray())).toString().stripTrailing();
-    }
-
     private void dispatch(ObjectNode message) throws IOException {
         String type = message.path("type").asText();
         switch (type) {
@@ -735,6 +749,8 @@ public final class ClaudeCodeClient implements AutoCloseable {
     private void terminate(Throwable cause) {
         if (!closed.compareAndSet(false, true)) return;
         failure = cause;
+        if (cause == null) trace.lifecycle("close_requested");
+        else trace.failure("connection_error", cause);
         IOException error = new IOException(cause == null ? "Claude Code client closed" : "Claude Code connection failed", cause);
         complete(ready, null, error);
         for (Pending entry : pending.values()) complete(entry.future, null, error);
@@ -778,6 +794,17 @@ public final class ClaudeCodeClient implements AutoCloseable {
                 @Override public void accept(Void ignored, Throwable error) { notifyClosed(cause); }
             });
             return;
+        }
+        // Readers capture directly, so drain them before the owner flushes and releases storage.
+        try {
+            if (stdoutThread != null && stdoutThread != Thread.currentThread()) stdoutThread.join(5000);
+            if (stderrThread != null && stderrThread != Thread.currentThread()) stderrThread.join(5000);
+            writer.awaitTermination(5, TimeUnit.SECONDS);
+            trace.exited(process);
+            trace.lifecycle("closed");
+        } catch (InterruptedException error) {
+            Thread.currentThread().interrupt();
+            trace.failure("close_error", error);
         }
         try { listener.onClosed(cause); }
         catch (Throwable e) { log.warn("Claude close listener failed", e); }

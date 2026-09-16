@@ -106,6 +106,7 @@ public class TranscriptView extends Composite {
     private final App app;
     private final Source source;
     private final String assistantLabel;
+    private final boolean raw;
     private final Consumer<Boolean> onShowAllChanged;
     private final DS_WebView2 webView;
     private final Composite content;
@@ -131,18 +132,25 @@ public class TranscriptView extends Composite {
      */
     public TranscriptView(Composite parent, App app, Source source, String assistantLabel,
                           boolean showAll, Consumer<Boolean> onShowAllChanged) {
-        this(parent, app, source, null, assistantLabel, showAll, onShowAllChanged);
+        this(parent, app, source, null, assistantLabel, showAll, onShowAllChanged, false);
     }
 
     public TranscriptView(Composite parent, App app, IncrementalSource source, String assistantLabel,
                           boolean showAll, Consumer<Boolean> onShowAllChanged) {
-        this(parent, app, null, source, assistantLabel, showAll, onShowAllChanged);
+        this(parent, app, null, source, assistantLabel, showAll, onShowAllChanged, false);
+    }
+
+    /** Raw data uses HR's raw renderer and the same loading, error, polling and replay lifecycle. */
+    public static TranscriptView raw(Composite parent, App app, IncrementalSource source,
+                                     boolean pretty, Consumer<Boolean> onPrettyChanged) {
+        return new TranscriptView(parent, app, null, source, "", pretty, onPrettyChanged, true);
     }
 
     private TranscriptView(Composite parent, App app, Source source, IncrementalSource incrementalSource,
-                           String assistantLabel, boolean showAll, Consumer<Boolean> onShowAllChanged) {
+                           String assistantLabel, boolean showAll, Consumer<Boolean> onShowAllChanged, boolean raw) {
         super(parent, SWT.NONE);
         this.app = app;
+        this.raw = raw;
         this.source = source;
         this.incrementalSource = incrementalSource;
         reader = incrementalSource == null ? null : Executors.newSingleThreadExecutor(new ThreadFactory() {
@@ -173,7 +181,7 @@ public class TranscriptView extends Composite {
         reloadButton.addListener(SWT.Selection, e -> reload());
 
         Button showAllButton = new Button(bar, SWT.CHECK);
-        showAllButton.setText("Show all");
+        showAllButton.setText(raw ? "Pretty JSON" : "Show all");
         showAllButton.setSelection(showAll);
         showAllButton.addListener(SWT.Selection, e -> {
             this.showAll = showAllButton.getSelection();
@@ -261,8 +269,10 @@ public class TranscriptView extends Composite {
         final long navigationStarted = System.nanoTime();
         log.debug("Transcript {}: reload, generation={}, browserReady={}, showAll={}",
                 diagnosticId, generation, browserReady, showAll);
-        String html = HeadlessRiderFrame.buildMessagesHtml(app).replace("<head>", "<head>" + PAGE_DIAGNOSTICS)
-                .replace("</body>", "<script>" + TrackedFileLinks.SCRIPT + "installTrackedFileLinks();</script></body>");
+        String html = (raw ? RawMessages.html(app) : HeadlessRiderFrame.buildMessagesHtml(app))
+                .replace("<head>", "<head>" + PAGE_DIAGNOSTICS);
+        if (!raw) html = html.replace("</body>",
+                "<script>" + TrackedFileLinks.SCRIPT + "installTrackedFileLinks();</script></body>");
         log.debug("Transcript {}: navigating to HTML, generation={}, htmlLength={}", diagnosticId, generation, html.length());
         webView.navigateToString(html, new Runnable() {
             @Override public void run() {
@@ -479,6 +489,9 @@ public class TranscriptView extends Composite {
     private String renderScript(CcTranscriptReader.Entry en) {
         String ts = HeadlessRiderFrame.toJs(en.meta());
         String text = HeadlessRiderFrame.toJs(en.text());
+        if (raw) return "addRaw(" + text + "," + "stdin".equals(en.toolName()) + ","
+                + HeadlessRiderFrame.toJs(en.toolName()) + "," + ts + "," + showAll + ","
+                + (showAll ? HeadlessRiderFrame.toJs(RawMessages.format(en.text())) : "null") + ")";
         return switch (en.kind()) {
             case USER -> "addMsg('You:', 'role-user', " + text + ", false, " + ts + ")";
             case ASSISTANT -> "addMsgHtml(" + HeadlessRiderFrame.toJs(assistantLabel) + ", 'role-assistant', "
@@ -505,7 +518,7 @@ public class TranscriptView extends Composite {
     }
 
     private void refreshFileLinks() {
-        if (isDisposed() || !pageReady) return;
+        if (raw || isDisposed() || !pageReady) return;
         List<Path> paths = List.copyOf(trackedFiles.get());
         if (paths.equals(linkedPaths)) return;
         linkedPaths = paths;
@@ -516,6 +529,7 @@ public class TranscriptView extends Composite {
     private void onFileLink(String message) {
         if (isDisposed() || !pageReady) return;
         try {
+            if (raw && RawMessages.copyMessage(message)) return;
             JsonNode request = JSON.readTree(message);
             if (!"tracked-file".equals(request.path("type").asText())) return;
             JsonNode lineNode = request.path("line");

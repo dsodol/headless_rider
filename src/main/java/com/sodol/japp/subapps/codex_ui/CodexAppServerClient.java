@@ -6,9 +6,10 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import java.io.BufferedReader;
+import com.sodol.japp.subapps.headless_rider.AgentTrace;
+import java.io.BufferedInputStream;
+import java.io.InputStream;
 import java.io.BufferedWriter;
-import java.io.InputStreamReader;
 import java.io.OutputStreamWriter;
 import java.lang.invoke.MethodHandles;
 import java.nio.charset.StandardCharsets;
@@ -53,6 +54,8 @@ public class CodexAppServerClient {
     private final AtomicBoolean alive = new AtomicBoolean(false);
     private final AtomicBoolean fatalFired = new AtomicBoolean(false);
     private final Object writeLock = new Object();
+    private final Consumer<JsonNode> onTrace;
+    private AgentTrace trace;
 
     private Process process;
     private BufferedWriter stdin;
@@ -71,6 +74,14 @@ public class CodexAppServerClient {
     /** Server requests retain their original numeric or string id. Handlers must reply off the UI thread. */
     public CodexAppServerClient(String label, Consumer<JsonNode> onNotification, Consumer<String> onFatal,
                                 Consumer<JsonNode> onServerRequest) {
+        this(label, onNotification, onFatal, onServerRequest, null);
+    }
+
+    /** Complete process/stdio trace; callback enqueues observations without waiting on native replies. */
+    public CodexAppServerClient(String label, Consumer<JsonNode> onNotification, Consumer<String> onFatal,
+                                Consumer<JsonNode> onServerRequest, Consumer<JsonNode> onTrace) {
+        this.onTrace = onTrace;
+        this.trace = new AgentTrace(onTrace);
         this.onServerRequest = onServerRequest;
         this.label = label == null ? "codex-app-server" : label;
         this.onNotification = onNotification;
@@ -91,11 +102,14 @@ public class CodexAppServerClient {
         if (alive.get()) return true;
         try {
             fatalFired.set(false);
+            trace = new AgentTrace(onTrace);
             ProcessBuilder pb = new ProcessBuilder(command);
             if (cwd != null) pb.directory(cwd.toFile());
             if (env != null) pb.environment().putAll(env);
             pb.redirectErrorStream(false);
+            trace.launch(pb, command, env);
             process = pb.start();
+            trace.started(process);
 
             stdin = new BufferedWriter(new OutputStreamWriter(process.getOutputStream(), StandardCharsets.UTF_8));
             alive.set(true);
@@ -108,12 +122,13 @@ public class CodexAppServerClient {
             stderrThread.setDaemon(true);
             stderrThread.start();
 
-            log.info("[{}] app-server started: {}", label, String.join(" ", command));
+            log.info("[{}] app-server started, pid={}", label, process.pid());
             return true;
         } catch (Exception e) {
+            trace.failure("launch_error", e);
             log.warn("[{}] failed to start app-server: {}", label, e.toString());
             fireFatal("failed to start: " + e.getMessage());
-            cleanup();
+            close();
             return false;
         }
     }
@@ -125,6 +140,7 @@ public class CodexAppServerClient {
     /** Best-effort shutdown: destroy the process, stop threads, fail pending requests. Never throws. */
     public synchronized void close() {
         alive.set(false);
+        trace.lifecycle("close_requested");
         try {
             if (process != null) {
                 List<ProcessHandle> children = process.descendants().toList();
@@ -132,14 +148,18 @@ public class CodexAppServerClient {
                 process.destroy();
                 if (!process.waitFor(2, TimeUnit.SECONDS)) {
                     process.destroyForcibly();
+                    process.waitFor(2, TimeUnit.SECONDS);
                 }
                 for (ProcessHandle child : children.reversed()) if (child.isAlive()) child.destroyForcibly();
                 if (readerThread != null && readerThread != Thread.currentThread()) readerThread.join(2000);
+                if (stderrThread != null && stderrThread != Thread.currentThread()) stderrThread.join(2000);
+                trace.exited(process);
             }
         } catch (Exception ignored) {
             // fall through to cleanup
         }
         cleanup();
+        trace.lifecycle("closed");
     }
 
     private void cleanup() {
@@ -215,12 +235,16 @@ public class CodexAppServerClient {
 
     private boolean writeLine(ObjectNode msg) {
         synchronized (writeLock) {
+            long attempt = 0;
             try {
-                stdin.write(MAPPER.writeValueAsString(msg));
-                stdin.write("\n");
+                String line = MAPPER.writeValueAsString(msg) + "\n";
+                attempt = trace.writing(line);
+                stdin.write(line);
                 stdin.flush();
+                trace.written(attempt);
                 return true;
             } catch (Exception e) {
+                trace.writeFailed(attempt, e);
                 log.warn("[{}] write failed: {}", label, e.toString());
                 alive.set(false);
                 fireFatal("write failed: " + e.getMessage());
@@ -232,16 +256,20 @@ public class CodexAppServerClient {
     // ==================================================================== read loops
 
     private void readLoop() {
-        try (BufferedReader r = new BufferedReader(
-                new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8))) {
+        try (InputStream input = new BufferedInputStream(process.getInputStream())) {
             String line;
-            while ((line = r.readLine()) != null) {
+            while ((line = trace.readLine(input, Integer.MAX_VALUE, "stdout")) != null) {
                 if (line.isBlank()) continue;
                 dispatch(line);
             }
         } catch (Exception e) {
+            trace.failure("stdout_error", e);
             if (alive.get()) log.warn("[{}] reader ended: {}", label, e.toString());
         } finally {
+            trace.lifecycle("stdout_closed");
+            try { process.waitFor(500, TimeUnit.MILLISECONDS); }
+            catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+            trace.exited(process);
             alive.set(false);
             fireFatal("connection closed");
             // Fail outstanding requests.
@@ -257,6 +285,7 @@ public class CodexAppServerClient {
         try {
             node = MAPPER.readTree(line);
         } catch (Exception e) {
+            trace.failure("protocol_error", e);
             log.debug("[{}] unparseable line dropped: {}", label, truncate(line));
             return;
         }
@@ -301,19 +330,21 @@ public class CodexAppServerClient {
             }
         } catch (Exception e) {
             // A single bad message must never kill the reader.
+            trace.failure("dispatch_error", e);
             log.debug("[{}] dispatch error: {}", label, e.toString());
         }
     }
 
     private void stderrLoop() {
-        try (BufferedReader r = new BufferedReader(
-                new InputStreamReader(process.getErrorStream(), StandardCharsets.UTF_8))) {
+        try (InputStream input = new BufferedInputStream(process.getErrorStream())) {
             String line;
-            while ((line = r.readLine()) != null) {
+            while ((line = trace.readLine(input, Integer.MAX_VALUE, "stderr")) != null) {
                 if (!line.isBlank()) log.debug("[{}] stderr: {}", label, line);
             }
-        } catch (Exception ignored) {
-            // process gone; readLoop handles the fatal path.
+        } catch (Exception error) {
+            trace.failure("stderr_error", error);
+        } finally {
+            trace.lifecycle("stderr_closed");
         }
     }
 
