@@ -5,11 +5,13 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sodol.japp.core.App;
 import com.sodol.japp.webview2.DS_WebView2;
 import org.eclipse.swt.SWT;
+import org.eclipse.swt.custom.StackLayout;
 import org.eclipse.swt.layout.GridData;
 import org.eclipse.swt.layout.GridLayout;
 import org.eclipse.swt.widgets.Button;
 import org.eclipse.swt.widgets.Composite;
 import org.eclipse.swt.widgets.Display;
+import org.eclipse.swt.widgets.Label;
 import org.eclipse.swt.widgets.MessageBox;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -50,6 +52,22 @@ public class TranscriptView extends Composite {
 
     private static final long POLL_MS = 1000;
     private static final ObjectMapper JSON = new ObjectMapper();
+    private static final String PAGE_DIAGNOSTICS = """
+            <script>
+            window.__transcriptErrors = [];
+            window.addEventListener('error', function(event) {
+                if (window.__transcriptErrors.length < 10)
+                    window.__transcriptErrors.push({name: event.error ? event.error.name : 'Error',
+                        line: event.lineno, column: event.colno});
+            });
+            </script>
+            """;
+    private final String diagnosticId = Integer.toHexString(System.identityHashCode(this));
+    private boolean browserReady;
+    private boolean renderFailed;
+    private long lastReadLogNanos;
+    private long readStartedNanos;
+    private long scriptNumber;
 
     /** Where the transcript lives and how to read it. One implementation per agent. */
     public interface Source {
@@ -71,6 +89,9 @@ public class TranscriptView extends Composite {
     /** Storage-neutral incremental source. All reads run on a dedicated worker, never on SWT. */
     public interface IncrementalSource {
         Batch read(long cursor, boolean showAll) throws Exception;
+
+        /** Shown until the source produces displayable messages. */
+        default String emptyNote() { return "No messages to display yet."; }
     }
 
     /** An id identifies a displayed item across deltas, final events and native-thread replay. */
@@ -87,6 +108,10 @@ public class TranscriptView extends Composite {
     private final String assistantLabel;
     private final Consumer<Boolean> onShowAllChanged;
     private final DS_WebView2 webView;
+    private final Composite content;
+    private final StackLayout contentLayout;
+    private final Composite statusPanel;
+    private final Label statusLabel;
 
     private Supplier<List<Path>> trackedFiles = List::of;
     private List<Path> linkedPaths;
@@ -98,7 +123,6 @@ public class TranscriptView extends Composite {
     private Path file;             // cached once located (avoids re-scanning every tick)
     private long offset;           // bytes of the transcript already consumed/rendered
     private boolean polling;       // guards the self-rescheduling poll timer
-    private boolean noneShown;     // "no transcript yet" note emitted once
 
     /**
      * @param assistantLabel   label for assistant messages, e.g. {@code "Claude:"} or {@code "Codex:"}
@@ -131,6 +155,8 @@ public class TranscriptView extends Composite {
         this.assistantLabel = assistantLabel;
         this.showAll = showAll;
         this.onShowAllChanged = onShowAllChanged;
+        log.debug("Transcript {}: creating view, source={}, incremental={}, showAll={}", diagnosticId,
+                (incrementalSource == null ? source : incrementalSource).getClass().getName(), incrementalSource != null, showAll);
 
         GridLayout layout = new GridLayout(1, false);
         layout.marginWidth = 0;
@@ -163,20 +189,48 @@ public class TranscriptView extends Composite {
         expandAllButton.setText("Expand all");
         expandAllButton.addListener(SWT.Selection, e -> exec("expandAll()"));
 
-        webView = new DS_WebView2(this, SWT.NONE, null,
+        content = new Composite(this, SWT.NONE);
+        content.setLayoutData(new GridData(SWT.FILL, SWT.FILL, true, true));
+        contentLayout = new StackLayout();
+        content.setLayout(contentLayout);
+        statusPanel = new Composite(content, SWT.NONE);
+        statusPanel.setLayout(new GridLayout(1, false));
+        statusLabel = new Label(statusPanel, SWT.WRAP | SWT.CENTER);
+        statusLabel.setLayoutData(new GridData(SWT.FILL, SWT.CENTER, true, true));
+        showStatus("Loading transcript...");
+
+        webView = new DS_WebView2(content, SWT.NONE, null,
                 app.getWorkingDirectory().resolve("data_runtime/webview2_userdata"));
-        webView.setLayoutData(new GridData(SWT.FILL, SWT.FILL, true, true));
+        content.layout(true, true);
         webView.addMessageListener(this::onFileLink);
-        webView.onReady(() -> {
-            if (isDisposed() || webView.isDisposed()) return;
-            getDisplay().asyncExec(() -> {
-                reload();       // initial full populate
-                startPolling(); // then tail for runtime updates
-            });
+        webView.onReady(new Runnable() {
+            @Override public void run() {
+                if (isDisposed() || webView.isDisposed()) return;
+                browserReady = true;
+                log.debug("Transcript {}: WebView ready, viewBounds={}, browserBounds={}",
+                        diagnosticId, getBounds(), webView.getBounds());
+                getDisplay().asyncExec(new Runnable() {
+                    @Override public void run() {
+                        if (isDisposed() || webView.isDisposed()) return;
+                        reload();
+                        startPolling();
+                    }
+                });
+            }
+        });
+        getDisplay().timerExec(10000, new Runnable() {
+            @Override public void run() {
+                if (!isDisposed() && !browserReady) {
+                    log.warn("Transcript {}: WebView still not ready after 10 seconds, bounds={}, visible={}",
+                            diagnosticId, getBounds(), isVisible());
+                    showStatus("The transcript browser is still starting...");
+                }
+            }
         });
 
         addDisposeListener(new org.eclipse.swt.events.DisposeListener() {
             @Override public void widgetDisposed(org.eclipse.swt.events.DisposeEvent event) {
+                log.debug("Transcript {}: disposed, cursor={}, reading={}, pageReady={}", diagnosticId, offset, reading, pageReady);
                 polling = false;
                 generation++;
                 if (reader != null) reader.shutdownNow();
@@ -196,21 +250,42 @@ public class TranscriptView extends Composite {
      */
     public void reload() {
         if (isDisposed() || webView.isDisposed()) return;
+        showStatus("Loading transcript...");
+        if (!browserReady) return;
         pageReady = false;
+        renderFailed = false;
         generation++;
         lastReadError = null;
         linkedPaths = null;
         final long expectedGeneration = generation;
-        String html = HeadlessRiderFrame.buildMessagesHtml(app).replace("</body>",
-                "<script>" + TrackedFileLinks.SCRIPT + "installTrackedFileLinks();</script></body>");
-        webView.navigateToString(html, () -> {
-            if (isDisposed() || webView.isDisposed() || expectedGeneration != generation) return;
-            file = null;
-            offset = 0;
-            noneShown = false;
-            pageReady = true;
-            refreshFileLinks();
-            consumeNewLines();
+        final long navigationStarted = System.nanoTime();
+        log.debug("Transcript {}: reload, generation={}, browserReady={}, showAll={}",
+                diagnosticId, generation, browserReady, showAll);
+        String html = HeadlessRiderFrame.buildMessagesHtml(app).replace("<head>", "<head>" + PAGE_DIAGNOSTICS)
+                .replace("</body>", "<script>" + TrackedFileLinks.SCRIPT + "installTrackedFileLinks();</script></body>");
+        log.debug("Transcript {}: navigating to HTML, generation={}, htmlLength={}", diagnosticId, generation, html.length());
+        webView.navigateToString(html, new Runnable() {
+            @Override public void run() {
+                if (isDisposed() || webView.isDisposed() || expectedGeneration != generation) return;
+                file = null;
+                offset = 0;
+                pageReady = true;
+                lastReadLogNanos = 0;
+                log.debug("Transcript {}: navigation completed, generation={}, elapsedMs={}, browserBounds={}",
+                        diagnosticId, generation, (System.nanoTime() - navigationStarted) / 1_000_000, webView.getBounds());
+                debugPage("navigation completed");
+                refreshFileLinks();
+                consumeNewLines();
+            }
+        });
+        getDisplay().timerExec(10000, new Runnable() {
+            @Override public void run() {
+                if (!isDisposed() && generation == expectedGeneration && !pageReady) {
+                    log.warn("Transcript {}: HTML navigation still pending after 10 seconds, generation={}, browserReady={}",
+                            diagnosticId, generation, browserReady);
+                    showStatus("The transcript is still loading. Use Reload to retry.");
+                }
+            }
         });
     }
 
@@ -221,8 +296,11 @@ public class TranscriptView extends Composite {
      */
     public void onRevealed() {
         if (isDisposed()) return;
+        log.debug("Transcript {}: revealed, browserReady={}, pageReady={}, bounds={}, browserBounds={}",
+                diagnosticId, browserReady, pageReady, getBounds(), webView.getBounds());
+        if (pageReady) debugPage("revealed");
         refreshFileLinks();
-        if (revealed) return;
+        if (!pageReady || revealed) return;
         revealed = true;
         getDisplay().asyncExec(() -> exec(
                 "requestAnimationFrame(function(){window.scrollTo(0,document.body.scrollHeight);})"));
@@ -237,11 +315,13 @@ public class TranscriptView extends Composite {
     public void startPolling() {
         if (polling) return;
         polling = true;
+        log.debug("Transcript {}: polling started, incremental={}", diagnosticId, incrementalSource != null);
         scheduleTick();
     }
 
     /** Stop the tail timer. Also happens automatically on dispose. */
     public void stopPolling() {
+        log.debug("Transcript {}: polling stopped at cursor {}", diagnosticId, offset);
         polling = false;
     }
 
@@ -267,35 +347,48 @@ public class TranscriptView extends Composite {
 
         if (incrementalSource != null) { consumeIncremental(); return; }
 
-        if (file == null) {
-            file = source.locate();
+        try {
+            if (file == null) file = source.locate();
             if (file == null) {
-                if (!noneShown) {
-                    noneShown = true;
-                    exec("addMsg('', 'role-assistant', " + HeadlessRiderFrame.toJs(source.notFoundNote()) + ")");
-                }
+                readRecovered();
+                finishBatch(source.notFoundNote());
                 return;
             }
-        }
-
-        try {
             long size = Files.size(file);
-            if (size == offset) return;                   // nothing new
             if (size < offset) { reload(); return; }      // replaced/rotated
-
-            CcTranscriptReader.Tail tail = source.parseFrom(file, offset, showAll);
-            render(tail.entries());
-            offset = tail.nextOffset();
-        } catch (IOException e) {
-            log.warn("Failed to read transcript {}", file, e);
-            exec("addMsg('Error:', 'role-error', "
-                    + HeadlessRiderFrame.toJs("Failed to read transcript: " + e.getMessage()) + ")");
+            if (size != offset) {
+                CcTranscriptReader.Tail tail = source.parseFrom(file, offset, showAll);
+                log.debug("Transcript {}: file read offset {} -> {}, entries={}", diagnosticId, offset, tail.nextOffset(), tail.entries().size());
+                readRecovered();
+                render(tail.entries());
+                offset = tail.nextOffset();
+                if (!tail.entries().isEmpty()) debugPage("file entries rendered");
+            } else {
+                readRecovered();
+            }
+            finishBatch(source.notFoundNote());
+        } catch (IOException | RuntimeException error) {
+            readFailed(error);
         }
     }
 
     private void consumeIncremental() {
-        if (reading || reader.isShutdown()) return;
+        long now = System.nanoTime();
+        if (reading || reader.isShutdown()) {
+            if (reading && now - readStartedNanos >= 10_000_000_000L && now - lastReadLogNanos >= 10_000_000_000L) {
+                lastReadLogNanos = now;
+                log.warn("Transcript {}: read still pending, cursor={}, elapsedMs={}",
+                        diagnosticId, offset, (now - readStartedNanos) / 1_000_000);
+            }
+            return;
+        }
         reading = true;
+        readStartedNanos = now;
+        final boolean logRead = lastReadLogNanos == 0 || now - lastReadLogNanos >= 30_000_000_000L;
+        if (logRead) {
+            lastReadLogNanos = now;
+            log.debug("Transcript {}: reading, generation={}, cursor={}, showAll={}", diagnosticId, generation, offset, showAll);
+        }
         final long expectedGeneration = generation;
         final long from = offset;
         final boolean all = showAll;
@@ -304,7 +397,10 @@ public class TranscriptView extends Composite {
             @Override public void run() {
                 Batch batch = null;
                 Exception failure = null;
-                try { batch = incrementalSource.read(from, all); }
+                try {
+                    batch = incrementalSource.read(from, all);
+                    if (batch == null) throw new IOException("Transcript source returned no batch.");
+                }
                 catch (Exception error) { failure = error; }
                 final Batch result = batch;
                 final Exception error = failure;
@@ -312,26 +408,28 @@ public class TranscriptView extends Composite {
                 display.asyncExec(new Runnable() {
                     @Override public void run() {
                         reading = false;
-                        if (isDisposed() || expectedGeneration != generation || !pageReady) return;
-                        if (error != null) {
-                            String message = "Failed to read transcript: " + error.getMessage();
-                            if (!message.equals(lastReadError)) {
-                                log.warn("Incremental transcript read failed", error);
-                                exec("upsertTranscriptItem('__read_error',function(){return addMsg('Error:', 'role-error', "
-                                        + HeadlessRiderFrame.toJs(message) + ");})");
-                                lastReadError = message;
-                            }
+                        if (isDisposed() || expectedGeneration != generation || !pageReady) {
+                            log.debug("Transcript {}: discarded read, requestedGeneration={}, currentGeneration={}, pageReady={}",
+                                    diagnosticId, expectedGeneration, generation, pageReady);
                             return;
                         }
-                        if (lastReadError != null) {
-                            exec("if(_transcriptItems.__read_error){_transcriptItems.__read_error.remove();delete _transcriptItems.__read_error;}");
-                            lastReadError = null;
+                        if (error != null) {
+                            readFailed(error);
+                            return;
                         }
+                        readRecovered();
+                        if (logRead || !result.updates().isEmpty() || result.cursor() != from)
+                            log.debug("Transcript {}: read completed, generation={}, cursor={} -> {}, updates={}, elapsedMs={}, visible={}",
+                                    diagnosticId, generation, from, result.cursor(), result.updates().size(),
+                                    (System.nanoTime() - readStartedNanos) / 1_000_000, isVisible());
+                        if (!result.updates().isEmpty()) removeEmptyNote();
                         for (Update update : result.updates()) {
                             exec("upsertTranscriptItem(" + HeadlessRiderFrame.toJs(update.id())
                                     + ",function(){return " + renderScript(update.entry()) + ";})");
                         }
                         offset = result.cursor();
+                        finishBatch(incrementalSource.emptyNote());
+                        if (logRead || !result.updates().isEmpty()) debugPage("incremental batch rendered");
                     }
                 });
             }
@@ -340,7 +438,42 @@ public class TranscriptView extends Composite {
 
     /** Append a batch of entries to the WebView via the shared message JS API. */
     private void render(List<CcTranscriptReader.Entry> entries) {
+        if (!entries.isEmpty()) removeEmptyNote();
         for (CcTranscriptReader.Entry entry : entries) exec(renderScript(entry));
+    }
+
+    private void removeEmptyNote() {
+        exec("var note=document.getElementById('__transcript_empty');if(note)note.remove();");
+    }
+
+    /** Check the actual DOM: an idle batch must not replace an existing conversation. */
+    private void finishBatch(String emptyNote) {
+        exec("if(!document.getElementById('chat').children.length){"
+                + "var note=addMsg('', 'role-assistant', " + HeadlessRiderFrame.toJs(emptyNote)
+                + ");note.id='__transcript_empty';}", true);
+    }
+
+    private void readFailed(Exception error) {
+        String message = "Failed to read transcript: " + error.getMessage();
+        if (!message.equals(lastReadError)) {
+            log.warn("Transcript " + diagnosticId + ": read failed at cursor " + offset, error);
+            removeEmptyNote();
+            exec("upsertTranscriptItem('__read_error',function(){return addMsg('Error:', 'role-error', "
+                    + HeadlessRiderFrame.toJs(message) + ");})", true);
+            lastReadError = message;
+        }
+    }
+
+    private void readRecovered() {
+        if (lastReadError == null) return;
+        exec("if(_transcriptItems.__read_error){_transcriptItems.__read_error.remove();delete _transcriptItems.__read_error;}");
+        lastReadError = null;
+    }
+
+    private void showStatus(String text) {
+        statusLabel.setText(text);
+        contentLayout.topControl = statusPanel;
+        content.layout(true, true);
     }
 
     private String renderScript(CcTranscriptReader.Entry en) {
@@ -409,9 +542,61 @@ public class TranscriptView extends Composite {
         dialog.open();
     }
 
-    private void exec(String script) {
-        if (webView != null && !webView.isDisposed()) {
-            webView.executeScript(script, null);
-        }
+    /** Structural browser diagnostics only: never reads message text, HTML, or script arguments. */
+    private void debugPage(final String phase) {
+        if (!log.isDebugEnabled() || isDisposed() || webView.isDisposed()) return;
+        final long expectedGeneration = generation;
+        webView.executeScript("""
+                (function() {
+                    var chat = document.getElementById('chat');
+                    return {readyState: document.readyState, chatFound: !!chat,
+                        children: chat ? chat.children.length : 0,
+                        messages: document.querySelectorAll('.msg').length,
+                        items: typeof _transcriptItems === 'object' ? Object.keys(_transcriptItems).length : -1,
+                        viewportWidth: window.innerWidth, viewportHeight: window.innerHeight,
+                        addMsg: typeof addMsg, addMsgHtml: typeof addMsgHtml,
+                        upsertTranscriptItem: typeof upsertTranscriptItem,
+                        setTrackedFiles: typeof setTrackedFiles,
+                        scriptErrors: window.__transcriptErrors || []};
+                })()
+                """, new Consumer<String>() {
+            @Override public void accept(String result) {
+                if (isDisposed() || expectedGeneration != generation) return;
+                log.debug("Transcript {}: DOM {}, generation={}, cursor={}, result={}",
+                        diagnosticId, phase, generation, offset, result);
+            }
+        });
+    }
+
+    private void exec(String script) { exec(script, false); }
+
+    private void exec(String script, final boolean reveal) {
+        if (webView == null || webView.isDisposed() || !pageReady) return;
+        final long number = ++scriptNumber;
+        final long expectedGeneration = generation;
+        final int scriptLength = script.length();
+        webView.executeScript("(function(){try{" + script + ";return {ok:true};}"
+                + "catch(error){return {ok:false,errorName:error ? error.name : 'Error'};}})()", new Consumer<String>() {
+            @Override public void accept(String result) {
+                if (isDisposed() || expectedGeneration != generation) return;
+                try {
+                    JsonNode outcome = result == null ? null : JSON.readTree(result);
+                    if (outcome == null || !outcome.path("ok").asBoolean()) {
+                        log.warn("Transcript {}: JavaScript failed or did not return, generation={}, script={}, length={}, browserReady={}, pageReady={}, result={}",
+                                diagnosticId, generation, number, scriptLength, browserReady, pageReady, result);
+                        renderFailed = true;
+                        showStatus("Unable to display the transcript. Use Reload to retry.");
+                    } else if (reveal && !renderFailed && contentLayout.topControl != webView) {
+                        contentLayout.topControl = webView;
+                        content.layout(true, true);
+                        if (isVisible()) onRevealed();
+                    }
+                } catch (IOException error) {
+                    log.warn("Transcript {}: invalid JavaScript diagnostic result, script={}", diagnosticId, number);
+                    renderFailed = true;
+                    showStatus("Unable to display the transcript. Use Reload to retry.");
+                }
+            }
+        });
     }
 }
