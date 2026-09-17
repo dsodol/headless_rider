@@ -20,10 +20,12 @@ import java.io.IOException;
 import java.lang.invoke.MethodHandles;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ThreadFactory;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 
@@ -51,6 +53,9 @@ public class TranscriptView extends Composite {
     private static final Logger log = LoggerFactory.getLogger(MethodHandles.lookup().lookupClass());
 
     private static final long POLL_MS = 1000;
+    private static final int RENDER_CHUNK_ITEMS = 32;
+    private static final int RENDER_CHUNK_CHARS = 128 * 1024;
+    private static final int RENDER_TIMEOUT_MS = 30000;
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final String PAGE_DIAGNOSTICS = """
             <script>
@@ -101,6 +106,7 @@ public class TranscriptView extends Composite {
     private final IncrementalSource incrementalSource;
     private final ExecutorService reader;
     private boolean reading;
+    private boolean rendering;
     private long generation;
     private String lastReadError;
     private final App app;
@@ -262,6 +268,9 @@ public class TranscriptView extends Composite {
         if (!browserReady) return;
         pageReady = false;
         renderFailed = false;
+        reading = false;
+        rendering = false;
+        revealed = false;
         generation++;
         lastReadError = null;
         linkedPaths = null;
@@ -310,7 +319,8 @@ public class TranscriptView extends Composite {
                 diagnosticId, browserReady, pageReady, getBounds(), webView.getBounds());
         if (pageReady) debugPage("revealed");
         refreshFileLinks();
-        if (!pageReady || revealed) return;
+        if (raw) consumeNewLines();
+        if (!pageReady || renderFailed || revealed) return;
         revealed = true;
         getDisplay().asyncExec(() -> exec(
                 "requestAnimationFrame(function(){window.scrollTo(0,document.body.scrollHeight);})"));
@@ -353,15 +363,15 @@ public class TranscriptView extends Composite {
      * single {@code Files.size()} compare. Called by the poll timer and right after a reload.
      */
     private void consumeNewLines() {
-        if (isDisposed() || webView.isDisposed() || !pageReady) return;
+        if (isDisposed() || webView.isDisposed() || !pageReady || renderFailed || rendering) return;
+        if (raw && !isVisible()) return; // A hidden Raw tab must not replay an entire event journal.
 
         if (incrementalSource != null) { consumeIncremental(); return; }
 
         try {
             if (file == null) file = source.locate();
             if (file == null) {
-                readRecovered();
-                finishBatch(source.notFoundNote());
+                renderBatch(List.of(), offset, source.notFoundNote(), false);
                 return;
             }
             long size = Files.size(file);
@@ -369,14 +379,13 @@ public class TranscriptView extends Composite {
             if (size != offset) {
                 CcTranscriptReader.Tail tail = source.parseFrom(file, offset, showAll);
                 log.debug("Transcript {}: file read offset {} -> {}, entries={}", diagnosticId, offset, tail.nextOffset(), tail.entries().size());
-                readRecovered();
-                render(tail.entries());
-                offset = tail.nextOffset();
-                if (!tail.entries().isEmpty()) debugPage("file entries rendered");
+                List<Update> updates = new ArrayList<>();
+                for (int i = 0; i < tail.entries().size(); i++)
+                    updates.add(new Update("file:" + offset + ":" + i, tail.entries().get(i)));
+                renderBatch(updates, tail.nextOffset(), source.notFoundNote(), !updates.isEmpty());
             } else {
-                readRecovered();
+                renderBatch(List.of(), offset, source.notFoundNote(), false);
             }
-            finishBatch(source.notFoundNote());
         } catch (IOException | RuntimeException error) {
             readFailed(error);
         }
@@ -417,50 +426,98 @@ public class TranscriptView extends Composite {
                 if (display.isDisposed()) return;
                 display.asyncExec(new Runnable() {
                     @Override public void run() {
-                        reading = false;
                         if (isDisposed() || expectedGeneration != generation || !pageReady) {
                             log.debug("Transcript {}: discarded read, requestedGeneration={}, currentGeneration={}, pageReady={}",
                                     diagnosticId, expectedGeneration, generation, pageReady);
                             return;
                         }
+                        reading = false;
+                        if (renderFailed) return;
                         if (error != null) {
                             readFailed(error);
                             return;
                         }
-                        readRecovered();
                         if (logRead || !result.updates().isEmpty() || result.cursor() != from)
                             log.debug("Transcript {}: read completed, generation={}, cursor={} -> {}, updates={}, elapsedMs={}, visible={}",
                                     diagnosticId, generation, from, result.cursor(), result.updates().size(),
                                     (System.nanoTime() - readStartedNanos) / 1_000_000, isVisible());
-                        if (!result.updates().isEmpty()) removeEmptyNote();
-                        for (Update update : result.updates()) {
-                            exec("upsertTranscriptItem(" + HeadlessRiderFrame.toJs(update.id())
-                                    + ",function(){return " + renderScript(update.entry()) + ";})");
-                        }
-                        offset = result.cursor();
-                        finishBatch(incrementalSource.emptyNote());
-                        if (logRead || !result.updates().isEmpty()) debugPage("incremental batch rendered");
+                        renderBatch(result.updates(), result.cursor(), incrementalSource.emptyNote(),
+                                logRead || !result.updates().isEmpty());
                     }
                 });
             }
         });
     }
 
-    /** Append a batch of entries to the WebView via the shared message JS API. */
-    private void render(List<CcTranscriptReader.Entry> entries) {
-        if (!entries.isEmpty()) removeEmptyNote();
-        for (CcTranscriptReader.Entry entry : entries) exec(renderScript(entry));
+    /** A storage cursor is committed only after every browser chunk acknowledges success. */
+    private void renderBatch(List<Update> updates, long cursor, String emptyNote, boolean logBatch) {
+        if (updates.isEmpty() && lastReadError == null && contentLayout.topControl == webView) {
+            offset = cursor; // The source consumed events that do not change the display.
+            return;
+        }
+        rendering = true;
+        renderChunk(updates, 0, cursor, emptyNote, generation, logBatch);
+    }
+
+    private void renderChunk(final List<Update> updates, int start, final long cursor,
+                             final String emptyNote, final long expectedGeneration, final boolean logBatch) {
+        if (isDisposed() || expectedGeneration != generation || !pageReady || renderFailed) return;
+        try {
+            StringBuilder script = new StringBuilder();
+            if (start == 0) {
+                if (!updates.isEmpty())
+                    script.append("var note=document.getElementById('__transcript_empty');if(note)note.remove();");
+                if (lastReadError != null)
+                    script.append("if(_transcriptItems.__read_error){_transcriptItems.__read_error.remove();")
+                            .append("delete _transcriptItems.__read_error;}");
+            }
+            int end = start;
+            while (end < updates.size() && end - start < RENDER_CHUNK_ITEMS) {
+                Update update = updates.get(end);
+                String item = "upsertTranscriptItem(" + HeadlessRiderFrame.toJs(update.id())
+                        + ",function(){return " + renderScript(update.entry()) + ";});";
+                // Keep a single large event intact, but do not queue more events behind it.
+                if (end > start && script.length() + item.length() > RENDER_CHUNK_CHARS) break;
+                script.append(item);
+                end++;
+            }
+            final int next = end;
+            final boolean last = next == updates.size();
+            if (last)
+                script.append("if(!document.getElementById('chat').children.length){")
+                        .append("var note=addMsg('', 'role-assistant', ").append(HeadlessRiderFrame.toJs(emptyNote))
+                        .append(");note.id='__transcript_empty';}");
+            String javascript = script.toString();
+            if (raw) javascript = "beginRawBatch();try{" + javascript + "}finally{endRawBatch();}";
+            exec(javascript, last, new Consumer<Boolean>() {
+                @Override public void accept(Boolean success) {
+                    if (!success) {
+                        rendering = false;
+                        return;
+                    }
+                    if (last) {
+                        offset = cursor;
+                        rendering = false;
+                        lastReadError = null;
+                        if (logBatch) debugPage("batch acknowledged");
+                    } else {
+                        // Yield to SWT between chunks; never have two render chunks in flight.
+                        getDisplay().asyncExec(new Runnable() {
+                            @Override public void run() {
+                                renderChunk(updates, next, cursor, emptyNote, expectedGeneration, logBatch);
+                            }
+                        });
+                    }
+                }
+            });
+        } catch (RuntimeException error) {
+            log.warn("Transcript " + diagnosticId + ": cannot prepare render batch at cursor " + offset, error);
+            failRendering();
+        }
     }
 
     private void removeEmptyNote() {
         exec("var note=document.getElementById('__transcript_empty');if(note)note.remove();");
-    }
-
-    /** Check the actual DOM: an idle batch must not replace an existing conversation. */
-    private void finishBatch(String emptyNote) {
-        exec("if(!document.getElementById('chat').children.length){"
-                + "var note=addMsg('', 'role-assistant', " + HeadlessRiderFrame.toJs(emptyNote)
-                + ");note.id='__transcript_empty';}", true);
     }
 
     private void readFailed(Exception error) {
@@ -472,12 +529,6 @@ public class TranscriptView extends Composite {
                     + HeadlessRiderFrame.toJs(message) + ");})", true);
             lastReadError = message;
         }
-    }
-
-    private void readRecovered() {
-        if (lastReadError == null) return;
-        exec("if(_transcriptItems.__read_error){_transcriptItems.__read_error.remove();delete _transcriptItems.__read_error;}");
-        lastReadError = null;
     }
 
     private void showStatus(String text) {
@@ -582,34 +633,58 @@ public class TranscriptView extends Composite {
         });
     }
 
+    private void failRendering() {
+        renderFailed = true;
+        rendering = false;
+        showStatus("Unable to display the transcript. Use Reload to retry.");
+    }
+
     private void exec(String script) { exec(script, false); }
 
-    private void exec(String script, final boolean reveal) {
-        if (webView == null || webView.isDisposed() || !pageReady) return;
+    private void exec(String script, boolean reveal) { exec(script, reveal, null); }
+
+    private void exec(String script, final boolean reveal, final Consumer<Boolean> onComplete) {
+        if (webView == null || webView.isDisposed() || !pageReady || renderFailed) return;
         final long number = ++scriptNumber;
         final long expectedGeneration = generation;
         final int scriptLength = script.length();
-        webView.executeScript("(function(){try{" + script + ";return {ok:true};}"
-                + "catch(error){return {ok:false,errorName:error ? error.name : 'Error'};}})()", new Consumer<String>() {
+        final boolean[] completed = {false};
+        // WebView retains native callbacks; do not retain an acknowledged journal batch with them.
+        final AtomicReference<Consumer<Boolean>> pending = new AtomicReference<>(onComplete);
+        final Consumer<String> receive = new Consumer<String>() {
             @Override public void accept(String result) {
+                if (completed[0]) return;
+                completed[0] = true;
+                Consumer<Boolean> completion = pending.getAndSet(null);
                 if (isDisposed() || expectedGeneration != generation) return;
+                boolean success = false;
                 try {
                     JsonNode outcome = result == null ? null : JSON.readTree(result);
-                    if (outcome == null || !outcome.path("ok").asBoolean()) {
-                        log.warn("Transcript {}: JavaScript failed or did not return, generation={}, script={}, length={}, browserReady={}, pageReady={}, result={}",
-                                diagnosticId, generation, number, scriptLength, browserReady, pageReady, result);
-                        renderFailed = true;
-                        showStatus("Unable to display the transcript. Use Reload to retry.");
-                    } else if (reveal && !renderFailed && contentLayout.topControl != webView) {
+                    success = outcome != null && outcome.path("ok").asBoolean() && !renderFailed;
+                    if (!success) {
+                        if (!renderFailed)
+                            log.warn("Transcript {}: JavaScript failed or did not return, generation={}, script={}, length={}, browserReady={}, pageReady={}, result={}",
+                                    diagnosticId, generation, number, scriptLength, browserReady, pageReady, result);
+                        failRendering();
+                    } else if (reveal && contentLayout.topControl != webView) {
                         contentLayout.topControl = webView;
                         content.layout(true, true);
                         if (isVisible()) onRevealed();
                     }
                 } catch (IOException error) {
                     log.warn("Transcript {}: invalid JavaScript diagnostic result, script={}", diagnosticId, number);
-                    renderFailed = true;
-                    showStatus("Unable to display the transcript. Use Reload to retry.");
+                    failRendering();
                 }
+                if (completion != null) completion.accept(success);
+            }
+        };
+        webView.executeScript("(function(){try{" + script + ";return {ok:true};}"
+                + "catch(error){return {ok:false,errorName:error ? error.name : 'Error'};}})()", receive);
+        if (onComplete != null) getDisplay().timerExec(RENDER_TIMEOUT_MS, new Runnable() {
+            @Override public void run() {
+                if (completed[0] || isDisposed() || expectedGeneration != generation) return;
+                log.warn("Transcript {}: render acknowledgement timed out, cursor={}, script={}", diagnosticId, offset, number);
+                receive.accept(null);
             }
         });
     }

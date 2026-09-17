@@ -32,12 +32,22 @@ public final class RawMessages {
             <body><div id="raw"><div id="chat"></div></div>
             <script>
             var _stickyThreshold = 24;
+            var _rawBatch = null;
             var _transcriptItems = Object.create(null);
             function _atBottom() {
+                if (_rawBatch) return _rawBatch.stick;
                 return (window.innerHeight + window.scrollY) >= (document.body.scrollHeight - _stickyThreshold);
             }
             function _maybeScroll(stick) {
-                if (stick) window.scrollTo(0, document.body.scrollHeight);
+                if (!_rawBatch && stick) window.scrollTo(0, document.body.scrollHeight);
+            }
+            function beginRawBatch() {
+                _rawBatch = {stick: _atBottom()};
+            }
+            function endRawBatch() {
+                var batch = _rawBatch;
+                _rawBatch = null;
+                if (batch) _maybeScroll(batch.stick);
             }
             function addRaw(json, isInput, label, meta, pretty, formatted) {
                 var stick = _atBottom();
