@@ -26,6 +26,7 @@ public final class RawMessages {
                 .line-input { border-left-color: #4a90d9; background: #f0f6ff; }
                 .line-stderr { border-left-color: #c87820; background: #fff7ed; }
                 summary { cursor: pointer; white-space: pre-wrap; overflow-wrap: anywhere; }
+                .preview { color: #777; }
                 pre { margin: 6px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; }
                 button { margin: 4px 8px 0 0; }
             </style></head>
@@ -49,44 +50,89 @@ public final class RawMessages {
                 _rawBatch = null;
                 if (batch) _maybeScroll(batch.stick);
             }
+            var _rawExpansion = 0;
             function addRaw(json, isInput, label, meta, pretty, formatted) {
                 var stick = _atBottom();
                 var d = document.createElement('details');
-                d.open = true;
                 d.className = 'line ' + (isInput ? 'line-input' : 'line-output');
                 if (label === 'stderr') d.classList.add('line-stderr');
+                var heading = (meta ? meta + ' · ' : '') + (label || (isInput ? 'stdin' : 'stdout'));
                 var summary = document.createElement('summary');
-                summary.textContent = (meta ? meta + ' · ' : '') + (label || (isInput ? 'stdin' : 'stdout'));
+                summary.textContent = heading.length > 240 ? heading.slice(0, 240) + '…' : heading;
+                var preview = document.createElement('span');
+                preview.className = 'preview';
+                preview.textContent = ' · ' + json.slice(0, 160).replace(/\\s+/g, ' ') + (json.length > 160 ? '…' : '');
+                summary.appendChild(preview);
                 d.appendChild(summary);
-                var copy = document.createElement('button');
-                copy.textContent = 'Copy raw';
-                copy.onclick = function() {
-                    window.chrome.webview.postMessage(JSON.stringify({type:'copy-raw',text:json}));
+                var body = null;
+                d._syncRawBody = function() {
+                    if (!d.open) {
+                        if (body) body.remove();
+                        body = null;
+                        return;
+                    }
+                    if (body) return;
+                    body = document.createElement('div');
+                    body.className = 'raw-body';
+                    if (heading.length > 240) {
+                        var metadata = document.createElement('pre');
+                        metadata.className = 'raw-metadata';
+                        metadata.textContent = heading;
+                        body.appendChild(metadata);
+                    }
+                    var copy = document.createElement('button');
+                    copy.textContent = 'Copy raw';
+                    copy.onclick = function() {
+                        window.chrome.webview.postMessage(JSON.stringify({type:'copy-raw',text:json}));
+                    };
+                    body.appendChild(copy);
+                    var pre = document.createElement('pre');
+                    pre.className = 'raw-text';
+                    pre.textContent = pretty !== false && typeof formatted === 'string' ? formatted : json;
+                    body.appendChild(pre);
+                    d.appendChild(body);
                 };
-                d.appendChild(copy);
-                var pre = document.createElement('pre');
-                pre.textContent = pretty !== false && typeof formatted === 'string' ? formatted : json;
-                d.appendChild(pre);
+                d.addEventListener('toggle', d._syncRawBody);
                 document.getElementById('chat').appendChild(d);
                 _maybeScroll(stick);
                 return d;
             }
+            function _setRawOpen(d, open) {
+                d.open = open;
+                d._syncRawBody();
+            }
             function addMsg(label, role, text) {
-                return addRaw(text, false, label || 'Session', '', false);
+                var d = addRaw(text, false, label || 'Session', '', false);
+                _setRawOpen(d, true);
+                return d;
             }
             function collapseAll() {
-                document.querySelectorAll('#chat details').forEach(function(d){d.open=false;});
+                ++_rawExpansion;
+                document.querySelectorAll('#chat details[open]').forEach(function(d){_setRawOpen(d, false);});
             }
             function expandAll() {
-                document.querySelectorAll('#chat details').forEach(function(d){d.open=true;});
+                var generation = ++_rawExpansion;
+                var rows = document.querySelectorAll('#chat details');
+                var next = 0;
+                function expandChunk() {
+                    if (generation !== _rawExpansion) return;
+                    var end = Math.min(next + 32, rows.length);
+                    for (; next < end; next++) {
+                        if (rows[next].isConnected) _setRawOpen(rows[next], true);
+                    }
+                    if (next < rows.length) setTimeout(expandChunk, 0);
+                }
+                expandChunk();
             }
             function upsertTranscriptItem(id, render) {
                 var old = _transcriptItems[id];
                 var current = render();
                 _transcriptItems[id] = current;
                 if (old && old.parentNode) {
-                    current.open = old.open;
+                    var open = old.open;
+                    _setRawOpen(old, false);
                     old.parentNode.replaceChild(current, old);
+                    _setRawOpen(current, open);
                 }
             }
             </script>

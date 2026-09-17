@@ -22,6 +22,8 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.HashSet;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ThreadFactory;
@@ -119,6 +121,8 @@ public class TranscriptView extends Composite {
     private final StackLayout contentLayout;
     private final Composite statusPanel;
     private final Label statusLabel;
+    private final Label rawProgress;
+    private final Set<String> renderedRawItems = new HashSet<>();
 
     private Supplier<List<Path>> trackedFiles = List::of;
     private List<Path> linkedPaths;
@@ -179,8 +183,8 @@ public class TranscriptView extends Composite {
         setLayout(layout);
 
         Composite bar = new Composite(this, SWT.NONE);
-        bar.setLayout(new GridLayout(4, false));
-        bar.setLayoutData(new GridData(SWT.LEFT, SWT.TOP, true, false));
+        bar.setLayout(new GridLayout(raw ? 5 : 4, false));
+        bar.setLayoutData(new GridData(SWT.FILL, SWT.TOP, true, false));
 
         Button reloadButton = new Button(bar, SWT.PUSH);
         reloadButton.setText("Reload");
@@ -202,6 +206,12 @@ public class TranscriptView extends Composite {
         Button expandAllButton = new Button(bar, SWT.PUSH);
         expandAllButton.setText("Expand all");
         expandAllButton.addListener(SWT.Selection, e -> exec("expandAll()"));
+
+        rawProgress = raw ? new Label(bar, SWT.NONE) : null;
+        if (rawProgress != null) {
+            rawProgress.setLayoutData(new GridData(SWT.RIGHT, SWT.CENTER, true, false));
+            rawProgress.setText("0 events loaded");
+        }
 
         content = new Composite(this, SWT.NONE);
         content.setLayoutData(new GridData(SWT.FILL, SWT.FILL, true, true));
@@ -271,6 +281,8 @@ public class TranscriptView extends Composite {
         reading = false;
         rendering = false;
         revealed = false;
+        renderedRawItems.clear();
+        if (rawProgress != null) rawProgress.setText("0 events loaded");
         generation++;
         lastReadError = null;
         linkedPaths = null;
@@ -459,7 +471,7 @@ public class TranscriptView extends Composite {
         renderChunk(updates, 0, cursor, emptyNote, generation, logBatch);
     }
 
-    private void renderChunk(final List<Update> updates, int start, final long cursor,
+    private void renderChunk(final List<Update> updates, final int start, final long cursor,
                              final String emptyNote, final long expectedGeneration, final boolean logBatch) {
         if (isDisposed() || expectedGeneration != generation || !pageReady || renderFailed) return;
         try {
@@ -489,11 +501,16 @@ public class TranscriptView extends Composite {
                         .append(");note.id='__transcript_empty';}");
             String javascript = script.toString();
             if (raw) javascript = "beginRawBatch();try{" + javascript + "}finally{endRawBatch();}";
-            exec(javascript, last, new Consumer<Boolean>() {
+            exec(javascript, raw || last, new Consumer<Boolean>() {
                 @Override public void accept(Boolean success) {
                     if (!success) {
                         rendering = false;
                         return;
+                    }
+                    if (rawProgress != null && next > start) {
+                        for (int i = start; i < next; i++) renderedRawItems.add(updates.get(i).id());
+                        rawProgress.setText(renderedRawItems.size() + " events loaded");
+                        rawProgress.getParent().layout();
                     }
                     if (last) {
                         offset = cursor;
@@ -682,7 +699,12 @@ public class TranscriptView extends Composite {
                 + "catch(error){return {ok:false,errorName:error ? error.name : 'Error'};}})()", receive);
         if (onComplete != null) getDisplay().timerExec(RENDER_TIMEOUT_MS, new Runnable() {
             @Override public void run() {
-                if (completed[0] || isDisposed() || expectedGeneration != generation) return;
+                if (completed[0]) return;
+                if (isDisposed() || expectedGeneration != generation) {
+                    completed[0] = true;
+                    pending.set(null);
+                    return;
+                }
                 log.warn("Transcript {}: render acknowledgement timed out, cursor={}, script={}", diagnosticId, offset, number);
                 receive.accept(null);
             }
