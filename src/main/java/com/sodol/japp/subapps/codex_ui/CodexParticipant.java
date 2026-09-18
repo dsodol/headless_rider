@@ -70,6 +70,7 @@ public class CodexParticipant {
 
     private final String ccLabel;
     private final Path ccWorkingDir;
+    private final java.util.function.Supplier<java.util.Map<String, String>> environment;
     private final TranscriptView.Source ccSource;
     private final ParticipantTranscript transcript;
     private final Consumer<String> statusSink;   // called off the UI thread; panel marshals
@@ -87,6 +88,13 @@ public class CodexParticipant {
 
     public CodexParticipant(String ccLabel, Path ccWorkingDir, TranscriptView.Source ccSource,
                             Path transcriptFile, Consumer<String> statusSink) {
+        this(ccLabel, ccWorkingDir, ccSource, transcriptFile, statusSink, null);
+    }
+
+    public CodexParticipant(String ccLabel, Path ccWorkingDir, TranscriptView.Source ccSource,
+                            Path transcriptFile, Consumer<String> statusSink,
+                            java.util.function.Supplier<java.util.Map<String, String>> environment) {
+        this.environment = environment;
         this.ccLabel = ccLabel;
         this.ccWorkingDir = ccWorkingDir;
         this.ccSource = ccSource;
@@ -137,7 +145,7 @@ public class CodexParticipant {
 
             // 2) launch the app-server child
             client = new CodexAppServerClient("codex-" + obsId, this::onNotification, this::onFatal);
-            boolean started = client.start(buildCommand(mcpUrl), ccWorkingDir, null);
+            boolean started = client.start(buildCommand(mcpUrl), ccWorkingDir, environment == null ? null : environment.get());
             if (!started) {
                 fail("Could not launch `codex app-server`. Is the Codex CLI on PATH?");
                 return;

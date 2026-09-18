@@ -40,6 +40,12 @@ public class CodexParticipantPanel extends Composite {
 
     public CodexParticipantPanel(Composite parent, App app, String ccLabel, Path ccWorkingDir,
                                  TranscriptView.Source ccSource, Path transcriptFile) {
+        this(parent, app, ccLabel, ccWorkingDir, ccSource, transcriptFile, null);
+    }
+
+    public CodexParticipantPanel(Composite parent, App app, String ccLabel, Path ccWorkingDir,
+                                 TranscriptView.Source ccSource, Path transcriptFile,
+                                 Supplier<java.util.Map<String, String>> environment) {
         super(parent, SWT.NONE);
 
         GridLayout layout = new GridLayout(1, false);
@@ -77,7 +83,7 @@ public class CodexParticipantPanel extends Composite {
         // ---- observer transcript ----------------------------------------------------
         // Construct the participant first so the view can bind to its transcript source.
         this.participant = new CodexParticipant(ccLabel, ccWorkingDir, ccSource, transcriptFile,
-                this::onStatus);
+                this::onStatus, environment);
 
         transcriptView = new TranscriptView(this, app, participant.transcriptSource(),
                 "Codex:", true, null);
