@@ -38,6 +38,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.time.LocalDateTime;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Consumer;
@@ -141,6 +142,29 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
     private static final long SUBMIT_QUIET_MS = 80;
     private static final int SUBMIT_POLL_MS = 20;
     private static final long SUBMIT_MAX_WAIT_MS = 1500;
+
+    // Typed-body pacing (expect's send_slow + echo handshake). The claude TUI rebuilds its
+    // draft from the last RENDERED value, so reads that arrive between two renders overwrite
+    // each other (only the tail survives), and a single read over ~800 chars is routed to
+    // its paste handler. So the body goes out in TYPE_CHUNK_CHARS pieces, each next piece
+    // only after the previous one was echoed (output seen since the write, then quiet for
+    // TYPE_QUIET_MS), never sooner than TYPE_MIN_GAP_MS, with TYPE_CHUNK_MAX_WAIT_MS as the
+    // fallback when the echo can't be told apart (e.g. CC is busy streaming). 200 keeps two
+    // coalesced chunks well under the paste threshold.
+    private static final int TYPE_CHUNK_CHARS = 200;
+    private static final int TYPE_MIN_GAP_MS = 50;
+    private static final long TYPE_QUIET_MS = 30;
+    private static final long TYPE_CHUNK_MAX_WAIT_MS = 300;
+    // After the submit CR, how long before the next queued send (if any) starts typing.
+    private static final int NEXT_SEND_DELAY_MS = 300;
+
+    /** One queued send: attachment bodies (delivered as a paste) + the typed text. */
+    private record PendingSend(String paste, String typed) {}
+
+    // UI thread only. A send that arrives while another is still being typed waits here,
+    // so two bodies can never interleave in the TUI's input.
+    private final ArrayDeque<PendingSend> sendQueue = new ArrayDeque<>();
+    private boolean sendInFlight;
 
     // Properties launch summary + the claude.ai bridge session discovered from the transcript.
     private org.eclipse.swt.widgets.Text infoText;
@@ -1113,22 +1137,21 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
             return;
         }
 
-        // Combine attachments (file contents) then typed text, mirroring HeadlessRiderFrame.
-        StringBuilder prompt = new StringBuilder();
+        // Attachments (file contents) then typed text, mirroring HeadlessRiderFrame — but kept
+        // apart: file bodies are delivered as a paste, the typed text is typed (startNextSend).
+        StringBuilder attached = new StringBuilder();
         for (Path file : files) {
             try {
                 String content = Files.readString(file, StandardCharsets.UTF_8);
-                if (!prompt.isEmpty()) prompt.append("\n\n");
-                prompt.append("File: ").append(file.getFileName()).append("\n\n").append(content);
+                if (!attached.isEmpty()) attached.append("\n\n");
+                attached.append("File: ").append(file.getFileName()).append("\n\n").append(content);
             } catch (IOException e) {
                 log.error("Failed to read attached file: {}", file, e);
             }
         }
-        if (text != null && !text.trim().isEmpty()) {
-            if (!prompt.isEmpty()) prompt.append("\n\n");
-            prompt.append(text);
-        }
-        if (prompt.isEmpty()) return;
+        boolean hasText = text != null && !text.trim().isEmpty();
+        if (attached.isEmpty() && !hasText) return;
+        if (!attached.isEmpty() && hasText) attached.append("\n\n");
 
         inputArea.clearAndFocus();
         // Reveal the Terminal on send — but not when the user is reading the Transcript.
@@ -1139,18 +1162,110 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
         startThinking(); // show the activity indicator immediately on send
 
         // CR/LF -> Ctrl+J (newline-insert); a single trailing CR submits.
-        String body = prompt.toString().replace("\r\n", "\n").replace('\r', '\n');
-        while (body.endsWith("\n")) body = body.substring(0, body.length() - 1);
-        var engine = terminal.getEngine();
-        // Deliver as a bracketed paste when the TUI has enabled mode 2004 (DECSET
-        // 2004): the whole body is ingested atomically, so a fast bulk write can't
-        // outrun the TUI's input handling and drop characters on large messages.
-        // ESC is the octal escape \033 to dodge the unicode-escape write hazard.
-        if (engine.getBuffer().isBracketedPaste()) {
-            engine.write("\033[200~" + body + "\033[201~");
-        } else {
-            engine.write(body);
+        String pasteBody = attached.toString().replace("\r\n", "\n").replace('\r', '\n');
+        String typedBody = hasText ? text.replace("\r\n", "\n").replace('\r', '\n') : "";
+        while (typedBody.endsWith("\n")) typedBody = typedBody.substring(0, typedBody.length() - 1);
+        if (typedBody.isEmpty()) {
+            while (pasteBody.endsWith("\n")) pasteBody = pasteBody.substring(0, pasteBody.length() - 1);
         }
+        // Queue, don't write here: a send made while another body is still being typed
+        // must wait for that one's CR, or the two would interleave in the TUI's input.
+        sendQueue.add(new PendingSend(pasteBody, typedBody));
+        if (!sendInFlight) startNextSend();
+    }
+
+    /**
+     * Deliver the next queued send. The typed text is TYPED, not pasted: claude marks a
+     * bracketed paste as pasted content (text the user may not have written), which is wrong
+     * for what was typed into the input box. Only attachment bodies — file content, and
+     * far too large to type — still go as one bracketed paste when the TUI has enabled mode
+     * 2004 (DECSET 2004); the typed text follows it, outside the paste.
+     */
+    private void startNextSend() {
+        if (!canWriteToTerminal()) {
+            dropPendingSends();
+            return;
+        }
+        PendingSend send = sendQueue.poll();
+        if (send == null) {
+            sendInFlight = false;
+            return;
+        }
+        sendInFlight = true;
+        var engine = terminal.getEngine();
+        if (send.paste().isEmpty()) {
+            typeNextChunk(send.typed(), 0);
+        } else if (engine.getBuffer().isBracketedPaste()) {
+            // ESC is the octal escape \033 to dodge the unicode-escape write hazard.
+            engine.write("\033[200~" + send.paste() + "\033[201~");
+            // The paste is ingested like one (big) chunk: wait for its echo before typing on.
+            String typed = send.typed();
+            long writtenMs = System.currentTimeMillis();
+            getDisplay().timerExec(TYPE_MIN_GAP_MS,
+                    () -> awaitEcho(typed, 0, writtenMs, writtenMs + SUBMIT_MAX_WAIT_MS));
+        } else {
+            typeNextChunk(send.paste() + send.typed(), 0);
+        }
+    }
+
+    /**
+     * Write the next TYPE_CHUNK_CHARS of the body as plain keystrokes (never splitting a
+     * surrogate pair), then wait for its echo; after the last chunk, hand over to the submit.
+     */
+    private void typeNextChunk(String body, int pos) {
+        if (!canWriteToTerminal()) {
+            dropPendingSends();
+            return;
+        }
+        if (pos >= body.length()) {
+            finishTypedBody();
+            return;
+        }
+        int end = Math.min(pos + TYPE_CHUNK_CHARS, body.length());
+        if (end < body.length() && Character.isHighSurrogate(body.charAt(end - 1))) end--;
+        terminal.getEngine().write(body.substring(pos, end));
+        int next = end;
+        long writtenMs = System.currentTimeMillis();
+        getDisplay().timerExec(TYPE_MIN_GAP_MS,
+                () -> awaitEcho(body, next, writtenMs, writtenMs + TYPE_CHUNK_MAX_WAIT_MS));
+    }
+
+    /**
+     * Self-rescheduling echo handshake: go on to the next chunk once the TUI has rendered
+     * the previous write (output seen since writtenMs, then quiet for TYPE_QUIET_MS), or the
+     * deadline passes. {@link #lastOutputMs} is updated by {@link #onTerminalOutput}.
+     */
+    private void awaitEcho(String body, int next, long writtenMs, long deadline) {
+        if (!canWriteToTerminal()) {
+            dropPendingSends();
+            return;
+        }
+        long now = System.currentTimeMillis();
+        long lastOut = lastOutputMs;
+        boolean echoed = lastOut > writtenMs && now - lastOut >= TYPE_QUIET_MS;
+        if (echoed || now >= deadline) {
+            if (!echoed) log.debug("CC UI #{}: no echo within deadline at char {} — typing on", displayNumber, next);
+            typeNextChunk(body, next);
+            return;
+        }
+        getDisplay().timerExec(SUBMIT_POLL_MS, () -> awaitEcho(body, next, writtenMs, deadline));
+    }
+
+    private boolean canWriteToTerminal() {
+        return !isDisposed() && terminal != null && !terminal.isDisposed() && terminal.isRunning();
+    }
+
+    /** Terminal died mid-send. The messages are already logged + backed up (see send). */
+    private void dropPendingSends() {
+        if (sendInFlight || !sendQueue.isEmpty()) {
+            log.warn("CC UI #{}: terminal not running — send aborted, {} more queued; all backed up but NOT delivered",
+                    displayNumber, sendQueue.size());
+        }
+        sendQueue.clear();
+        sendInFlight = false;
+    }
+
+    private void finishTypedBody() {
         // Submit with a lone CR, but NOT on a fixed timer: a large/multi-line body takes
         // longer than any fixed gap for the TUI to ingest, so a too-early CR submitted a
         // truncated message and left the tail as residue for the next send (and a CR that
@@ -1167,10 +1282,15 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
      * {@link #onTerminalOutput}; the body's own echo keeps it fresh until ingestion ends.
      */
     private void scheduleSubmitCr(long deadline) {
-        if (terminal == null || terminal.isDisposed() || !terminal.isRunning()) return;
+        if (!canWriteToTerminal()) {
+            dropPendingSends();
+            return;
+        }
         long now = System.currentTimeMillis();
         if (now - lastOutputMs >= SUBMIT_QUIET_MS || now >= deadline) {
             terminal.getEngine().write("\r");
+            // This send is done; the next queued one (if any) starts once the CR was taken.
+            getDisplay().timerExec(NEXT_SEND_DELAY_MS, this::startNextSend);
             return;
         }
         getDisplay().timerExec(SUBMIT_POLL_MS, () -> scheduleSubmitCr(deadline));
