@@ -36,7 +36,7 @@ public class HeadlessRiderTools {
         FileSnapshotStore snapshots = new FileSnapshotStore();
         ctx.addTool(() -> new EchoTool(), EchoTool.schema());
         ctx.addTool(() -> new ListDirTool(registry, false, null), ListDirTool.schema(registry));
-        ctx.addTool(() -> new ReadFileTool(registry, snapshots, null), ReadFileTool.schema());
+        ctx.addTool(() -> new ReadFileTool(registry, null), ReadFileTool.schema());
         ctx.addTool(() -> new GlobTool(registry, null), GlobTool.schema());
         ctx.addTool(() -> new GrepTool(registry, null), GrepTool.schema());
         ctx.addTool(() -> new FileExistsTool(registry, null), FileExistsTool.schema());
@@ -59,9 +59,9 @@ public class HeadlessRiderTools {
         // Per-session delta baseline ledger (DevMcp has one per server; here roots differ per session)
         FileSnapshotStore snapshots = new FileSnapshotStore();
         ctx.addTool(() -> new ListDirTool(registry, false, null), ListDirTool.schema(registry));
-        ctx.addTool(() -> new ReadFileTool(registry, snapshots, null), ReadFileTool.schema());
-        ctx.addTool(() -> new WriteFileTool(registry, snapshots, null), WriteFileTool.schema());
-        ctx.addTool(() -> new EditFileTool(registry, snapshots, null), EditFileTool.schema());
+        ctx.addTool(() -> new ReadFileTool(registry, null), ReadFileTool.schema());
+        ctx.addTool(() -> new WriteFileTool(registry, null), WriteFileTool.schema());
+        ctx.addTool(() -> new EditFileTool(registry, null), EditFileTool.schema());
         ctx.addTool(() -> new CopyFileTool(registry, null), CopyFileTool.schema());
         ctx.addTool(() -> new MoveFileTool(registry, null), MoveFileTool.schema());
         ctx.addTool(() -> new RenameFileTool(registry, null), RenameFileTool.schema());
