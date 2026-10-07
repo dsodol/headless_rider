@@ -237,10 +237,11 @@ public class CodexUiSubapp extends Subapp implements DS_SingleRowCfg, McpSession
 
     /** The Codex session id recorded in a session's header, or null (e.g. never discovered). */
     public String readCodexSessionId(SessionIndex.SessionEntry entry) {
-        if (entry == null || entry.fileName == null) return null;
+        if (entry == null || entry.fileName == null || entry.fileName.isBlank()) return null;
         Path file = getChatsDir().resolve(entry.fileName);
         try {
-            if (!Files.exists(file)) return null;
+            // A blank or odd file name resolves to the chats directory itself; reading that was a warning per entry at every start.
+            if (!Files.isRegularFile(file)) return null;
             try (var r = Files.newBufferedReader(file, StandardCharsets.UTF_8)) {
                 String line = r.readLine();
                 if (line == null || line.isBlank()) return null;
