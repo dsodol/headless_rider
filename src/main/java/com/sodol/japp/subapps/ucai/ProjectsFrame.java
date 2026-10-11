@@ -59,7 +59,7 @@ public final class ProjectsFrame extends SingletonFrame implements DS_SingleRowC
         createContent();
     }
 
-    @Override public String getTitle() { return query == null || query.isBlank() ? "Projects" : "Projects [filtered]"; }
+    @Override public String getTitle() { return query == null || query.isBlank() ? "UCAI Projects" : "UCAI Projects [filtered]"; }
     @Override public PanelName getDefaultPanel() { return PanelName.LEFT_UPPER; }
 
     @Override public void createContent() {
