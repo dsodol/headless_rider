@@ -3,6 +3,7 @@ package com.sodol.japp.subapps.headless_rider;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.sodol.headless_rider.channel.ChannelMcpServerMain;
 import com.sodol.japp.core.ContentFrame;
 import com.sodol.japp.core.FrameStateTransition;
 import com.sodol.japp.core.Globals;
@@ -1066,7 +1067,9 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
             String url = "http://localhost:" + port + "/" + uuid + "/mcp";
             mcpServers.set("hr-mcp", mapper.createObjectNode().put("type", "http").put("url", url));
             if (channelEnabled) {
-                mcpServers.set("hr-channel", channelServerConfig(port, uuid));
+                // The channel server polls http://localhost:<port>/<uuid>/channel for app pushes.
+                String wdStr = workingDirectory != null ? workingDirectory : getApp().getWorkingDirectory().toString();
+                mcpServers.set("hr-channel", ChannelMcpServerMain.launchConfig("http://localhost:" + port, uuid, wdStr));
             }
             ObjectNode root = mapper.createObjectNode();
             root.set("mcpServers", mcpServers);
@@ -1078,33 +1081,6 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
             log.error("Failed to write CLI MCP config", e);
             return null;
         }
-    }
-
-    /**
-     * Build the stdio mcp-config entry for the {@code hr-channel} server: a fresh JVM
-     * running {@link com.sodol.headless_rider.channel.ChannelMcpServerMain}, reusing this
-     * app's java executable and classpath so it loads the same compiled classes. The
-     * channel server polls {@code http://localhost:<port>/<uuid>/channel} for app pushes.
-     */
-    private ObjectNode channelServerConfig(int port, String uuid) {
-        String javaExe = Path.of(System.getProperty("java.home"), "bin", "java").toString();
-        String classpath = System.getProperty("java.class.path");
-        String wdStr = workingDirectory != null ? workingDirectory : getApp().getWorkingDirectory().toString();
-
-        ObjectNode entry = mapper.createObjectNode();
-        entry.put("command", javaExe);
-        var argsArr = entry.putArray("args");
-        argsArr.add("--enable-native-access=ALL-UNNAMED");
-        argsArr.add("-cp");
-        argsArr.add(classpath);
-        argsArr.add("com.sodol.headless_rider.channel.ChannelMcpServerMain");
-        argsArr.add("--session-id");
-        argsArr.add(uuid);
-        argsArr.add("--app-url");
-        argsArr.add("http://localhost:" + port);
-        argsArr.add("--wd");
-        argsArr.add(wdStr);
-        return entry;
     }
 
     // =========================================================================

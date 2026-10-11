@@ -21,6 +21,7 @@ import java.util.concurrent.ThreadFactory;
 /** Session-private loopback endpoint using the same MCP protocol and tools as HR. */
 public final class SessionMcpServer extends McpServerStandalone<McpSettingsCfg> {
     private final McpContext context;
+    private final String cwd;
     private final int port;
     private final boolean channelEnabled;
     private final String channelId = UUID.randomUUID().toString();
@@ -29,10 +30,14 @@ public final class SessionMcpServer extends McpServerStandalone<McpSettingsCfg> 
 
     public SessionMcpServer(String cwd, SessionConfig config) { this(cwd, config, null); }
 
-    public SessionMcpServer(String cwd, SessionConfig config, SessionAgent.Listener listener) {
+    public SessionMcpServer(String cwd, SessionConfig config, SessionAgent.Listener listener) { this(cwd, config, listener, false); }
+
+    /** channel: serve the hr-channel endpoint; the Claude agent decides with ClaudeConfig.usesChannel. */
+    public SessionMcpServer(String cwd, SessionConfig config, SessionAgent.Listener listener, boolean channel) {
         super(settings(), "UCAI", "1.0", "Project tools for this UCAI session.");
+        this.cwd = cwd;
         port = config.mcpPort;
-        channelEnabled = config.mcpEnabled && config instanceof com.sodol.ucai.claude.ClaudeConfig claude && claude.channelEnabled;
+        channelEnabled = channel;
         context = getOrCreateContext(UUID.randomUUID().toString());
         registerTools(context, cwd, config, listener);
     }
@@ -77,19 +82,12 @@ public final class SessionMcpServer extends McpServerStandalone<McpSettingsCfg> 
 
     public com.fasterxml.jackson.databind.node.ObjectNode channelServerConfig() {
         if (!channelEnabled || httpServer == null) throw new IllegalStateException("Claude channel is disabled or disconnected.");
-        var entry = new com.fasterxml.jackson.databind.ObjectMapper().createObjectNode();
-        entry.put("command", java.nio.file.Path.of(System.getProperty("java.home"), "bin", "java.exe").toString());
-        var args = entry.putArray("args");
-        args.add("--enable-native-access=ALL-UNNAMED").add("-cp");
-        List<String> classpath = new ArrayList<>();
-        for (String path : System.getProperty("java.class.path").split(java.util.regex.Pattern.quote(java.io.File.pathSeparator)))
-            classpath.add(java.nio.file.Path.of(path).toAbsolutePath().normalize().toString());
-        args.add(String.join(java.io.File.pathSeparator, classpath));
-        args.add("com.sodol.headless_rider.channel.ChannelMcpServerMain");
-        args.add("--session-id").add(channelId);
-        args.add("--app-url").add("http://127.0.0.1:" + httpServer.getAddress().getPort());
-        return entry;
+        // The app URL matches the loopback address this server binds in start().
+        return com.sodol.headless_rider.channel.ChannelMcpServerMain.launchConfig(
+                "http://127.0.0.1:" + httpServer.getAddress().getPort(), channelId, cwd);
     }
+
+    public boolean hasChannel() { return channelEnabled; }
 
     public synchronized void pushChannel(String text) {
         if (!channelEnabled || httpServer == null) throw new IllegalStateException("Claude channel is disabled or disconnected.");

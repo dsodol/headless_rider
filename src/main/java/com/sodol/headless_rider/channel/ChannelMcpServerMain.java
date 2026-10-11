@@ -58,6 +58,29 @@ public final class ChannelMcpServerMain {
 
     private ChannelMcpServerMain() {}
 
+    /**
+     * The stdio mcp-config entry that launches this server for one app session: a fresh JVM
+     * with the calling app's java executable and classpath, so it loads the same compiled
+     * classes. The classpath goes through unchanged; the child's launcher expands its
+     * wildcards, including ones that match nothing.
+     */
+    public static ObjectNode launchConfig(String appUrl, String sessionId, String wd) {
+        ObjectNode entry = JSON.createObjectNode();
+        entry.put("command", Path.of(System.getProperty("java.home"), "bin", "java").toString());
+        var args = entry.putArray("args");
+        args.add("--enable-native-access=ALL-UNNAMED");
+        args.add("-cp");
+        args.add(System.getProperty("java.class.path"));
+        args.add(ChannelMcpServerMain.class.getName());
+        args.add("--session-id");
+        args.add(sessionId);
+        args.add("--app-url");
+        args.add(appUrl);
+        args.add("--wd");
+        args.add(wd);
+        return entry;
+    }
+
     public static void main(String[] args) throws Exception {
         String sessionId = argValue(args, "--session-id");
         String appUrl = stripTrailingSlash(argValue(args, "--app-url"));

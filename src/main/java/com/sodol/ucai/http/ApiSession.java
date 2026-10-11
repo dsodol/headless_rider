@@ -33,6 +33,7 @@ final class ApiSession implements SessionAgent.Listener {
     private final List<String> commandOverride;
     private final com.sodol.ucai.session.AgentHomes homes;
     private final com.sodol.ucai.qwen.QwenSettings qwen;
+    private final boolean claudeChannelServer;
     private final ExecutorService work = Executors.newSingleThreadExecutor(UcaiHttpServer.threads("ucai-http-session"));
     private final ExecutorService interrupts = Executors.newSingleThreadExecutor(UcaiHttpServer.threads("ucai-http-interrupt"));
     private final Object nativeAdmission = new Object();
@@ -48,9 +49,10 @@ final class ApiSession implements SessionAgent.Listener {
     private CompletableFuture<Void> stopResult;
 
     ApiSession(UUID id, ProjectStore store, AgentType type, SessionCommands commands, List<String> commandOverride,
-               com.sodol.ucai.session.AgentHomes homes, com.sodol.ucai.qwen.QwenSettings qwen) {
+               com.sodol.ucai.session.AgentHomes homes, com.sodol.ucai.qwen.QwenSettings qwen, boolean claudeChannelServer) {
         this.homes = homes;
         this.qwen = qwen;
+        this.claudeChannelServer = claudeChannelServer;
         this.id = id;
         this.store = store;
         this.type = type;
@@ -92,7 +94,7 @@ final class ApiSession implements SessionAgent.Listener {
     private void ensureOpen() throws Exception {
         if (agent == null || agent.isClosed()) {
             synchronized (this) {
-                agent = type.agent(store, id, this, commandOverride, homes, qwen);
+                agent = type.agent(store, id, this, commandOverride, homes, qwen, () -> claudeChannelServer);
                 failure = null;
                 writable = false;
             }

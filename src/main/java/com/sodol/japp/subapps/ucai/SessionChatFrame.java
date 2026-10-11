@@ -153,7 +153,8 @@ public final class SessionChatFrame extends ContentFrame implements DS_SingleRow
         if (loading || closing) return;
         store = subapp.sessionStore();
         if (type != null) {
-            agent = type.agent(store, id(), new AgentListener(), null, subapp.agentHomes(), subapp.qwenSettings());
+            agent = type.agent(store, id(), new AgentListener(), null, subapp.agentHomes(), subapp.qwenSettings(),
+                    subapp::claudeChannelServer);
             log.debug("Session {}: loading {} history", sessionId, type);
             agent.open();
             return;
@@ -447,7 +448,7 @@ public final class SessionChatFrame extends ContentFrame implements DS_SingleRow
         command(menu, "Interrupt turn\tEsc", this::interruptAgent);
         command(menu, "Respond to " + type.label + "...", this::showNextRequest);
         command(menu, "Session Settings...", this::editSettings);
-        if (data != null && data.config() instanceof ClaudeConfig claude && claude.channelEnabled && claude.mcpEnabled)
+        if (data != null && data.config() instanceof ClaudeConfig claude && claude.usesChannel(subapp.claudeChannelServer()))
             command(menu, "Push input through Claude channel", this::pushChannel);
         if (data != null) {
             if (!data.config().initialPrompt.isBlank()) command(menu, "Insert Default Initial Prompt", new Runnable() {
@@ -898,7 +899,7 @@ public final class SessionChatFrame extends ContentFrame implements DS_SingleRow
                 + "\nAllowed tools: " + claude.effectiveAllowedTools()
                 + "\nExplicit disallowed tools: " + claude.disallowedTools
                 + "\nStrict MCP configuration: " + claude.strictMcpConfig
-                + "\nClaude channel: " + (claude.channelEnabled && claude.mcpEnabled)
+                + "\nClaude channel: " + claude.usesChannel(subapp.claudeChannelServer())
                 + "\nNative debug logging: " + claude.debug
                 + "\nNative additional directories: " + String.join(", ", claude.additionalDirectories);
     }

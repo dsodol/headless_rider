@@ -54,6 +54,7 @@ public final class UcaiHttpServer implements AutoCloseable {
     private final Path workingDirectory;
     private final com.sodol.ucai.session.AgentHomes homes;
     private final QwenSettings qwen;
+    private final boolean claudeChannelServer;
     private final byte[] authorization;
     private final List<String> commandOverride;
     private final List<String> claudeCommandOverride;
@@ -89,6 +90,7 @@ public final class UcaiHttpServer implements AutoCloseable {
         this.workingDirectory = workingDirectory.toAbsolutePath().normalize();
         this.homes = com.sodol.ucai.session.AgentHomes.load(this.workingDirectory);
         this.qwen = qwen == null ? QwenSettings.load(this.workingDirectory) : qwen;
+        this.claudeChannelServer = com.sodol.ucai.session.UcaiSavedOptions.claudeChannelServer(this.workingDirectory);
         this.authorization = ("Bearer " + token).getBytes(StandardCharsets.UTF_8);
         this.commandOverride = commandOverride == null ? null : List.copyOf(commandOverride);
         this.claudeCommandOverride = claudeCommandOverride == null ? null : List.copyOf(claudeCommandOverride);
@@ -395,7 +397,7 @@ public final class UcaiHttpServer implements AutoCloseable {
                             case CODEX_TERMINAL, QWEN -> null;
                             case CLAUDE -> claudeCommandOverride;
                         };
-                        agent = new ApiSession(id, projects, type, commands, override, homes, qwen);
+                        agent = new ApiSession(id, projects, type, commands, override, homes, qwen, claudeChannelServer);
                         agents.put(id, agent);
                     }
                 }

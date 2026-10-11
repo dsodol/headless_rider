@@ -63,6 +63,12 @@ public class UcaiSubapp extends Subapp implements DS_SingleRowCfg, com.sodol.jap
 
     public com.sodol.ucai.session.AgentHomes agentHomes() { return agentHomes; }
 
+    // Read by Claude agents on their control thread when they connect; the HTTP API reads the saved value.
+    @DS_ORM @DS_Label("Use Claude channel server (hr-channel; applied on next connection)")
+    protected volatile boolean claudeChannelServer = com.sodol.ucai.session.UcaiSavedOptions.DEFAULT_CLAUDE_CHANNEL_SERVER;
+
+    public boolean claudeChannelServer() { return claudeChannelServer; }
+
     // Last native model listing per agent. Models retire on published dates, so a built-in list
     // goes stale; this keeps the real catalogue in the pickers without a native call on open.
     @DS_ORM @DS_No_UI_Gen protected String codexModelCatalogue = "";

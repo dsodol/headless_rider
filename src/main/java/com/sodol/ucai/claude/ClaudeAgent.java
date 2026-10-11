@@ -32,6 +32,7 @@ import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BiConsumer;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
 /** PostgreSQL-backed Claude driver shared by the UI and HTTP API. Never replays input. */
@@ -42,6 +43,7 @@ public final class ClaudeAgent implements SessionAgent {
     private final Listener listener;
     private final List<String> command;
     private final com.sodol.ucai.session.AgentHomes homes;
+    private final BooleanSupplier channelServer;
     private final ExecutorService control = executor("ucai-claude-control");
     private final ExecutorService writer = executor("ucai-claude-events");
     private final ConcurrentLinkedQueue<ClaudeStore.Write> journal = new ConcurrentLinkedQueue<>();
@@ -64,12 +66,14 @@ public final class ClaudeAgent implements SessionAgent {
     private boolean ownedInput;
 
     public ClaudeAgent(ClaudeStore store, UUID id, Listener listener, List<String> command) {
-        this(store, id, listener, command, new com.sodol.ucai.session.AgentHomes());
+        this(store, id, listener, command, new com.sodol.ucai.session.AgentHomes(), () -> true);
     }
 
+    /** channelServer is read on each connection, like the agent homes. */
     public ClaudeAgent(ClaudeStore store, UUID id, Listener listener, List<String> command,
-                       com.sodol.ucai.session.AgentHomes homes) {
+                       com.sodol.ucai.session.AgentHomes homes, BooleanSupplier channelServer) {
         this.homes = homes;
+        this.channelServer = channelServer;
         this.store = store;
         sessionId = id;
         this.listener = listener;
@@ -142,11 +146,12 @@ public final class ClaudeAgent implements SessionAgent {
             checkInterrupted();
             interrupted = false;
             if (data.config().mcpEnabled) {
-                mcp = new SessionMcpServer(directory.toString(), data.config(), listener);
+                boolean channel = data.config().usesChannel(channelServer.getAsBoolean());
+                mcp = new SessionMcpServer(directory.toString(), data.config(), listener, channel);
                 mcp.start();
                 ObjectNode servers = data.config().mcpServers == null ? obj() : data.config().mcpServers.deepCopy();
                 servers.putObject("ucai").put("type", "http").put("url", mcp.url());
-                if (data.config().channelEnabled) {
+                if (channel) {
                     servers.set("hr-channel", mcp.channelServerConfig());
                     options.option("dangerously-load-development-channels", "server:hr-channel");
                 }
@@ -224,7 +229,7 @@ public final class ClaudeAgent implements SessionAgent {
         return submitNative(new Work() {
             @Override public void run() throws Exception {
                 if (text == null || text.isBlank()) throw new IllegalArgumentException("Enter a channel message.");
-                if (client == null || !client.isAlive() || mcp == null || !data.config().channelEnabled)
+                if (client == null || !client.isAlive() || mcp == null || !mcp.hasChannel())
                     throw new IllegalStateException("Connect Claude with its MCP channel enabled before pushing a message.");
                 reserveInput();
                 record("local", event("ucai/channel", obj().put("text", text)));

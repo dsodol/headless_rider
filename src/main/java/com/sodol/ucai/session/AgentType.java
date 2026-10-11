@@ -127,15 +127,16 @@ public enum AgentType {
         return agent(projects, id, listener, command, new AgentHomes());
     }
     public SessionAgent agent(ProjectStore projects, UUID id, SessionAgent.Listener listener, List<String> command, AgentHomes homes) {
-        return agent(projects, id, listener, command, homes, new QwenSettings());
+        return agent(projects, id, listener, command, homes, new QwenSettings(), () -> true);
     }
+    /** claudeChannelServer: whether Claude sessions may launch the hr-channel server; read on each connection. */
     public SessionAgent agent(ProjectStore projects, UUID id, SessionAgent.Listener listener, List<String> command,
-                              AgentHomes homes, QwenSettings qwen) {
+                              AgentHomes homes, QwenSettings qwen, java.util.function.BooleanSupplier claudeChannelServer) {
         return switch (this) {
             case CODEX -> new CodexAgent(new CodexStore(projects), id, listener, command, homes);
             case CODEX_TERMINAL -> new com.sodol.ucai.codex_terminal.CodexTerminalAgent(
                     new CodexTerminalStore(projects), id, listener);
-            case CLAUDE -> new ClaudeAgent(new ClaudeStore(projects), id, listener, command, homes);
+            case CLAUDE -> new ClaudeAgent(new ClaudeStore(projects), id, listener, command, homes, claudeChannelServer);
             case QWEN -> new QwenAgent(new QwenStore(projects), id, listener, qwen);
         };
     }

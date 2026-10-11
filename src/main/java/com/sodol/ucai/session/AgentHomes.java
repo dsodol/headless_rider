@@ -1,7 +1,6 @@
 package com.sodol.ucai.session;
 
 import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sodol.japp.core.cfg.DS_Cfg;
 import com.sodol.japp.core.cfg.DS_Label;
 import com.sodol.japp.core.cfg.DS_ORM;
@@ -25,11 +24,8 @@ public final class AgentHomes implements DS_Cfg {
 
     public static AgentHomes load(Path applicationDirectory) throws IOException {
         AgentHomes homes = new AgentHomes();
-        Path file = applicationDirectory.resolve("data_runtime/com_sodol_ucai_apps_Ucai__cfg/"
-                + "com_sodol_japp_subapps_ucai_UcaiSubapp__cfg.json");
-        if (!Files.exists(file)) return homes;
-        JsonNode saved = new ObjectMapper().readTree(Files.readString(file));
-        if (saved == null || !saved.isObject()) throw new IOException("Invalid UCAI application settings.");
+        JsonNode saved = UcaiSavedOptions.read(applicationDirectory);
+        if (saved == null) return homes;
         JsonNode values = saved.path("agentHomes");
         homes.useClaudeDataDir = values.path("useClaudeDataDir").asBoolean();
         homes.claudeDataDir = path(values.path("claudeDataDir").asText(""));

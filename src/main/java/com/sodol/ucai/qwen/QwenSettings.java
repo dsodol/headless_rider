@@ -1,10 +1,10 @@
 package com.sodol.ucai.qwen;
 
 import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sodol.japp.core.cfg.DS_Cfg;
 import com.sodol.japp.core.cfg.DS_Label;
 import com.sodol.japp.core.cfg.DS_ORM;
+import com.sodol.ucai.session.UcaiSavedOptions;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -34,11 +34,8 @@ public final class QwenSettings implements DS_Cfg {
     /** Reads the saved UcaiSubapp options without SWT, as AgentHomes does for the HTTP server. */
     public static QwenSettings load(Path applicationDirectory) throws IOException {
         QwenSettings settings = new QwenSettings();
-        Path file = applicationDirectory.resolve("data_runtime/com_sodol_ucai_apps_Ucai__cfg/"
-                + "com_sodol_japp_subapps_ucai_UcaiSubapp__cfg.json");
-        if (!Files.exists(file)) return settings;
-        JsonNode saved = new ObjectMapper().readTree(Files.readString(file));
-        if (saved == null || !saved.isObject()) throw new IOException("Invalid UCAI application settings.");
+        JsonNode saved = UcaiSavedOptions.read(applicationDirectory);
+        if (saved == null) return settings;
         JsonNode values = saved.path("qwen");
         if (values.hasNonNull("baseUrl") && !values.path("baseUrl").asText().isBlank()) settings.baseUrl = values.path("baseUrl").asText();
         if (values.hasNonNull("anthropicBaseUrl")) settings.anthropicBaseUrl = values.path("anthropicBaseUrl").asText();

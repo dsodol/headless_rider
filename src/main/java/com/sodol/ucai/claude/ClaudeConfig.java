@@ -55,6 +55,9 @@ public final class ClaudeConfig extends SessionConfig {
         nativeOptions.validate();
     }
 
+    /** The hr-channel server runs only when UCAI Options allow it and this session has MCP and its channel on. */
+    public boolean usesChannel(boolean channelServer) { return channelServer && mcpEnabled && channelEnabled; }
+
     private List<String> effectiveDisallowedTools() {
         if (!disableShellTools) return disallowedTools;
         List<String> blocked = new ArrayList<>(disallowedTools == null ? List.of() : disallowedTools);
