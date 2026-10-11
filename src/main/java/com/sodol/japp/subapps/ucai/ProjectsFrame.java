@@ -4,18 +4,20 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.sodol.japp.core.FrameStateTransition;
 import com.sodol.japp.core.Global_UI_Utils;
 import com.sodol.japp.core.PanelName;
+import com.sodol.japp.core.SectionedBar3;
 import com.sodol.japp.core.SingletonFrame;
 import com.sodol.japp.core.cfg.DS_ORM;
 import com.sodol.japp.core.cfg.DS_SingleRowCfg;
+import com.sodol.japp.ui.ToolbarButton;
 import com.sodol.ucai.project.Project;
 import com.sodol.ucai.project.ProjectCatalog;
 import com.sodol.ucai.session.Session;
 import org.eclipse.swt.SWT;
 import org.eclipse.swt.graphics.Font;
 import org.eclipse.swt.graphics.Point;
-import org.eclipse.swt.layout.FillLayout;
 import org.eclipse.swt.layout.GridData;
 import org.eclipse.swt.layout.GridLayout;
+import org.eclipse.swt.layout.RowData;
 import org.eclipse.swt.widgets.Button;
 import org.eclipse.swt.widgets.Composite;
 import org.eclipse.swt.widgets.Event;
@@ -35,7 +37,11 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.function.Consumer;
 
-/** HR-style project tree: commands are in its context menu; japp owns tab visibility. */
+/**
+ * Project tree under a SectionedBar3 toolbar, laid out like ElogProjectsFrame. The toolbar holds the
+ * frame-wide commands and shows the active filter; item commands are in the context menu. japp owns
+ * tab visibility.
+ */
 public final class ProjectsFrame extends SingletonFrame implements DS_SingleRowCfg {
     @DS_ORM protected String query = "";
     @DS_ORM protected boolean showArchived;
@@ -47,6 +53,10 @@ public final class ProjectsFrame extends SingletonFrame implements DS_SingleRowC
     private final UcaiSubapp subapp;
     private ProjectCatalog catalog = ProjectCatalog.empty();
     private final Set<String> collapsed = new HashSet<>();
+    private SectionedBar3 toolbar;
+    /** Shown only while a filter is active: the filter text and the button that clears it. */
+    private Label filterLabel;
+    private ToolbarButton clearFilter;
     private Tree tree;
     private Font treeFont;
     private boolean updating;
@@ -59,12 +69,32 @@ public final class ProjectsFrame extends SingletonFrame implements DS_SingleRowC
         createContent();
     }
 
-    @Override public String getTitle() { return query == null || query.isBlank() ? "UCAI Projects" : "UCAI Projects [filtered]"; }
+    @Override public String getTitle() { return "UCAI Projects"; }
     @Override public PanelName getDefaultPanel() { return PanelName.LEFT_UPPER; }
 
     @Override public void createContent() {
-        setLayout(new FillLayout());
+        GridLayout layout = new GridLayout(1, false);
+        layout.marginWidth = 0;
+        layout.marginHeight = 0;
+        layout.verticalSpacing = 0;
+        setLayout(layout);
+        toolbar = new SectionedBar3(this, getApp().getAppFontDataCfg().toFontData());
+        toolbar.getSectionLeft().addButton("New project", "Create a top-level project", new Runnable() {
+            @Override public void run() { subapp.createProject(null); }
+        });
+        toolbar.getSectionLeft().addButton("Refresh", "Reload projects and sessions from PostgreSQL (F5)", subapp::refresh);
+        toolbar.getSectionCenter().addButton("Filter", "Filter projects and sessions (Ctrl+F)", this::showFilterDialog);
+        filterLabel = toolbar.getSectionCenter().addLabel("");
+        filterLabel.setLayoutData(new RowData());
+        clearFilter = toolbar.getSectionCenter().addButton("Clear filter", "Show all projects (Esc)", new Runnable() {
+            @Override public void run() { setFilter(""); }
+        });
+        clearFilter.setLayoutData(new RowData());
+        toolbar.enableWrapping();
+        toolbar.requestLayout();
+
         tree = new Tree(this, SWT.BORDER | SWT.SINGLE | SWT.V_SCROLL | SWT.H_SCROLL);
+        tree.setLayoutData(new GridData(SWT.FILL, SWT.FILL, true, true));
         updateFont();
         tree.addListener(SWT.Selection, new Listener() {
             @Override public void handleEvent(Event event) {
@@ -127,6 +157,21 @@ public final class ProjectsFrame extends SingletonFrame implements DS_SingleRowC
         menu.addListener(SWT.Show, new Listener() {
             @Override public void handleEvent(Event event) { buildContextMenu(menu); }
         });
+        updateFilterState();
+    }
+
+    /** The toolbar shows the filter text and Clear filter only while a filter is active. */
+    private void updateFilterState() {
+        if (toolbar == null || toolbar.isDisposed()) return;
+        boolean active = !query.isEmpty();
+        filterLabel.setText(active ? "Filter: " + query : "");
+        filterLabel.setToolTipText(active ? "Showing projects and sessions that match \"" + query + "\"" : null);
+        ((RowData) filterLabel.getLayoutData()).exclude = !active;
+        filterLabel.setVisible(active);
+        ((RowData) clearFilter.getLayoutData()).exclude = !active;
+        clearFilter.setVisible(active);
+        toolbar.requestLayout();
+        layout(true, true);
     }
 
     private void buildContextMenu(Menu menu) {
@@ -265,7 +310,7 @@ public final class ProjectsFrame extends SingletonFrame implements DS_SingleRowC
         query = value.trim();
         rebuild(true);
         saveViewState();
-        updateTabText();
+        updateFilterState();
     }
 
     public void showCatalog(ProjectCatalog catalog) {
@@ -364,6 +409,7 @@ public final class ProjectsFrame extends SingletonFrame implements DS_SingleRowC
     }
 
     public void setBusy(boolean busy) {
+        toolbar.setEnabled(!busy);
         tree.setEnabled(!busy);
         tree.setCursor(busy ? getDisplay().getSystemCursor(SWT.CURSOR_WAIT) : null);
     }
@@ -390,7 +436,7 @@ public final class ProjectsFrame extends SingletonFrame implements DS_SingleRowC
         super.loadPersistenceSuffix(suffix);
         restoreCollapsed();
         rebuild(false);
-        updateTabText();
+        updateFilterState();
     }
 
     @Override public void onFrameStateChanged(FrameStateTransition transition) {
@@ -410,11 +456,14 @@ public final class ProjectsFrame extends SingletonFrame implements DS_SingleRowC
     }
 
     @Override public void onAppConfigChanged() {
+        if (toolbar != null && !toolbar.isDisposed()) toolbar.updateFont(getApp().getAppFontDataCfg().toFontData());
         if (tree != null && !tree.isDisposed()) updateFont();
+        layout(true, true);
     }
 
     @Override public void dispose() {
         if (treeFont != null && !treeFont.isDisposed()) treeFont.dispose();
+        if (toolbar != null && !toolbar.getBarFont().isDisposed()) toolbar.getBarFont().dispose();
         super.dispose();
     }
 }
