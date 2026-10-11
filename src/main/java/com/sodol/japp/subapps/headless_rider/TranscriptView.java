@@ -58,6 +58,7 @@ public class TranscriptView extends Composite {
     private static final int RENDER_CHUNK_ITEMS = 32;
     private static final int RENDER_CHUNK_CHARS = 128 * 1024;
     private static final int RENDER_TIMEOUT_MS = 30000;
+    private static final long BACKLOG_BUDGET_MS = 15000;
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final String PAGE_DIAGNOSTICS = """
             <script>
@@ -99,6 +100,12 @@ public class TranscriptView extends Composite {
 
         /** Shown until the source produces displayable messages. */
         default String emptyNote() { return "No messages to display yet."; }
+
+        /**
+         * Live partials are a display choice: with streaming off, a source keeps following the
+         * deltas but shows a reply only once the agent has finished writing it.
+         */
+        default void setStreaming(boolean streaming) { }
     }
 
     /** An id identifies a displayed item across deltas, final events and native-thread replay. */
@@ -131,6 +138,9 @@ public class TranscriptView extends Composite {
 
     private boolean showAll;
     private boolean revealed;      // one-shot: snap to bottom the first time the tab is shown
+    private boolean backlog;       // catching up on stored history: stay hidden until it is all rendered
+    private int backlogItems;      // rendered while catching up, for the status line
+    private long backlogStarted;
     private Path file;             // cached once located (avoids re-scanning every tick)
     private long offset;           // bytes of the transcript already consumed/rendered
     private boolean polling;       // guards the self-rescheduling poll timer
@@ -281,6 +291,11 @@ public class TranscriptView extends Composite {
         reading = false;
         rendering = false;
         revealed = false;
+        // A paged source hands over its history a slice at a time; the Raw tab reveals each slice
+        // on purpose (it counts events as they load), the chat page waits for the whole backlog.
+        backlog = incrementalSource != null && !raw;
+        backlogItems = 0;
+        backlogStarted = System.nanoTime();
         renderedRawItems.clear();
         if (rawProgress != null) rawProgress.setText("0 events loaded");
         generation++;
@@ -449,6 +464,8 @@ public class TranscriptView extends Composite {
                             readFailed(error);
                             return;
                         }
+                        // Consuming no event means the stored history is in: the page can be shown.
+                        if (backlog && result.cursor() == from) backlog = false;
                         if (logRead || !result.updates().isEmpty() || result.cursor() != from)
                             log.debug("Transcript {}: read completed, generation={}, cursor={} -> {}, updates={}, elapsedMs={}, visible={}",
                                     diagnosticId, generation, from, result.cursor(), result.updates().size(),
@@ -501,7 +518,7 @@ public class TranscriptView extends Composite {
                         .append(");note.id='__transcript_empty';}");
             String javascript = script.toString();
             if (raw) javascript = "beginRawBatch();try{" + javascript + "}finally{endRawBatch();}";
-            exec(javascript, raw || last, new Consumer<Boolean>() {
+            exec(javascript, raw || (last && !backlog), new Consumer<Boolean>() {
                 @Override public void accept(Boolean success) {
                     if (!success) {
                         rendering = false;
@@ -517,6 +534,7 @@ public class TranscriptView extends Composite {
                         rendering = false;
                         lastReadError = null;
                         if (logBatch) debugPage("batch acknowledged");
+                        if (backlog) continueBacklog(updates.size());
                     } else {
                         // Yield to SWT between chunks; never have two render chunks in flight.
                         getDisplay().asyncExec(new Runnable() {
@@ -531,6 +549,26 @@ public class TranscriptView extends Composite {
             log.warn("Transcript " + diagnosticId + ": cannot prepare render batch at cursor " + offset, error);
             failRendering();
         }
+    }
+
+    /**
+     * Ask the source for the next slice of history straight away. Letting the poll timer pace the
+     * catch-up would reveal the page after its first slice and then scroll it through the rest,
+     * one jump per tick. If a session is being appended to faster than it can be drained, give up
+     * on the quiet catch-up after {@link #BACKLOG_BUDGET_MS} and show what is rendered so far.
+     */
+    private void continueBacklog(int rendered) {
+        backlogItems += rendered;
+        if ((System.nanoTime() - backlogStarted) / 1_000_000 >= BACKLOG_BUDGET_MS) {
+            log.debug("Transcript {}: catch-up budget spent after {} items, revealing at cursor {}",
+                    diagnosticId, backlogItems, offset);
+            backlog = false; // this slice did not reveal the page; the next poll tick will
+            return;
+        }
+        showStatus("Loading transcript... " + backlogItems + " messages");
+        getDisplay().asyncExec(new Runnable() {
+            @Override public void run() { consumeNewLines(); }
+        });
     }
 
     private void removeEmptyNote() {

@@ -36,8 +36,12 @@ public final class ClaudeTranscript implements TranscriptView.IncrementalSource 
     private long lastTokens;
     private long cursor;
     private boolean all;
+    /** Set from the UI thread while a read runs on the projection's worker. */
+    private volatile boolean streaming = true;
 
     public ClaudeTranscript(ClaudeStore store, UUID sessionId) { this.store = store; this.sessionId = sessionId; }
+
+    @Override public void setStreaming(boolean streaming) { this.streaming = streaming; }
 
     @Override public TranscriptView.Batch read(long from, boolean showAll) throws Exception {
         if (from != cursor || all != showAll) {
@@ -77,7 +81,7 @@ public final class ClaudeTranscript implements TranscriptView.IncrementalSource 
         String eventMeta = meta + models.current(value).footer();
         String key = "event:" + event.sequence();
         eventTime = event.time();
-        if ("ucai/submission".equals(method)) { turnStart = event.time(); message(value.path("params"), key, meta, false, out); return; }
+        if ("ucai/submission".equals(method)) { turnStart = event.time(); message(value.path("params"), key, meta, false, showAll, out); return; }
         if ("ucai/channel".equals(method)) {
             put(out, key, Kind.CHANNEL, value.path("params").path("text").asText(), null, null, false, eventMeta);
             return;
@@ -104,14 +108,14 @@ public final class ClaudeTranscript implements TranscriptView.IncrementalSource 
                 for (JsonNode entry : value.path("entries")) {
                     String type = entry.path("type").asText();
                     if ("user".equals(type) || "assistant".equals(type))
-                        message(entry, key + ":" + index, meta, true, out);
+                        message(entry, key + ":" + index, meta, true, showAll, out);
                     else if (showAll) put(out, "mirror:" + entry.path("uuid").asText(key + ":" + index),
                             Kind.SYSTEM, entry.toPrettyString(), null, null, false, eventMeta);
                     index++;
                 }
             }
-            case "user", "assistant" -> message(value, key, meta, false, out);
-            case "stream_event" -> stream(value, key, meta, out);
+            case "user", "assistant" -> message(value, key, meta, false, showAll, out);
+            case "stream_event" -> stream(value, key, meta, showAll, out);
             case "result" -> {
                 // The window is known only from the result; complete the last reply's context footer.
                 for (JsonNode usage : value.path("modelUsage")) contextWindow = Math.max(contextWindow, usage.path("contextWindow").asLong(0));
@@ -132,7 +136,8 @@ public final class ClaudeTranscript implements TranscriptView.IncrementalSource 
         }
     }
 
-    private void message(JsonNode envelope, String fallback, String meta, boolean historical, Map<String, TranscriptView.Update> out) {
+    private void message(JsonNode envelope, String fallback, String meta, boolean historical, boolean showAll,
+                         Map<String, TranscriptView.Update> out) {
         JsonNode message = envelope.path("message");
         String role = message.path("role").asText(envelope.path("type").asText());
         String id = "assistant".equals(role) ? message.path("id").asText(envelope.path("uuid").asText(fallback))
@@ -198,11 +203,12 @@ public final class ClaudeTranscript implements TranscriptView.IncrementalSource 
                 }
                 put(out, textId, Kind.ASSISTANT, text, null, null, false,
                         textMeta + com.sodol.ucai.session.TranscriptMeta.context(tokens, contextWindow));
-            } else render(id, match, block, meta, out);
+            } else render(id, match, block, meta, showAll, out);
         }
     }
 
-    private void stream(JsonNode envelope, String fallback, String meta, Map<String, TranscriptView.Update> out) {
+    private void stream(JsonNode envelope, String fallback, String meta, boolean showAll,
+                        Map<String, TranscriptView.Update> out) {
         JsonNode event = envelope.path("event");
         String channel = ClaudeModelState.channel(envelope);
         String type = event.path("type").asText();
@@ -232,16 +238,27 @@ public final class ClaudeTranscript implements TranscriptView.IncrementalSource 
                 default -> { }
             }
         }
-        render(id, index, block, messageTimes.getOrDefault(id, meta) + models.message(id).footer(), out);
+        // The deltas are always folded into the block, so the completed message still matches it;
+        // with streaming off only the drawing waits for that message.
+        if (streaming)
+            render(id, index, block, messageTimes.getOrDefault(id, meta) + models.message(id).footer(), showAll, out);
     }
     private static String blockText(JsonNode block) {
         return block.path("type").asText().equals("thinking") ? block.path("thinking").asText() : block.path("text").asText();
     }
-    private void render(String message, int index, JsonNode block, String meta, Map<String, TranscriptView.Update> out) {
+    private void render(String message, int index, JsonNode block, String meta, boolean showAll,
+                        Map<String, TranscriptView.Update> out) {
         String id = "message:" + message + ":" + index;
         switch (block.path("type").asText()) {
             case "text" -> put(out, id, Kind.ASSISTANT, block.path("text").asText(), null, null, false, meta);
-            case "thinking", "redacted_thinking" -> put(out, id, Kind.THINKING, block.path("thinking").asText("(Thinking redacted)"), null, null, false, meta);
+            case "thinking", "redacted_thinking" -> {
+                // Redacted thinking is saved as a signature over an empty body, and a streaming
+                // block starts empty before its first delta: neither deserves a blank item. As in
+                // HR's file reader, an unreadable block shows as a placeholder only under Show all.
+                String thinking = block.path("thinking").asText("");
+                if (!thinking.isBlank()) put(out, id, Kind.THINKING, thinking, null, null, false, meta);
+                else if (showAll) put(out, id, Kind.THINKING, "(redacted thinking)", null, null, false, meta);
+            }
             case "tool_use", "server_tool_use" -> {
                 String tool = block.path("id").asText(id);
                 toolModels.put(tool, models.message(message));

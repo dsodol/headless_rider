@@ -64,6 +64,8 @@ public final class SessionChatFrame extends ContentFrame implements DS_SingleRow
     @DS_ORM protected String caption = "Session";
     @DS_ORM protected boolean transcriptShowAll;
     @DS_ORM protected boolean rawPretty = true;
+    /** Off by default: a reply is drawn once the agent has finished writing it. */
+    @DS_ORM protected boolean streaming;
     @DS_ORM protected int selectedTab;
     @DS_ORM protected int transcriptWeight = 4;
     @DS_ORM protected int inputWeight = 1;
@@ -201,6 +203,7 @@ public final class SessionChatFrame extends ContentFrame implements DS_SingleRow
             case CLAUDE -> new ClaudeTranscript(new ClaudeStore(store), id());
             case QWEN -> new QwenTranscript(new QwenStore(store), id());
         };
+        projection.setStreaming(streaming);
         transcript = new TranscriptView(tabs, getApp(), projection, type.label + ":", transcriptShowAll,
                 new Consumer<Boolean>() {
                     @Override public void accept(Boolean value) { transcriptShowAll = value; }
@@ -251,7 +254,7 @@ public final class SessionChatFrame extends ContentFrame implements DS_SingleRow
         bottomLayout.marginHeight = bottomLayout.marginWidth = bottomLayout.verticalSpacing = 0;
         bottom.setLayout(bottomLayout);
         Composite statusBar = new Composite(bottom, SWT.BORDER);
-        GridLayout statusLayout = new GridLayout(4, false);
+        GridLayout statusLayout = new GridLayout(5, false);
         statusLayout.marginWidth = 4;
         statusLayout.marginHeight = 2;
         statusBar.setLayout(statusLayout);
@@ -276,6 +279,20 @@ public final class SessionChatFrame extends ContentFrame implements DS_SingleRow
         });
         effortCombo.setLayoutData(new GridData(SWT.RIGHT, SWT.CENTER, false, false));
         effortCombo.addListener(SWT.Selection, applyModel);
+        final Button streamingCheck = new Button(statusBar, SWT.CHECK);
+        streamingCheck.setText("Streaming");
+        streamingCheck.setToolTipText("Show the reply as " + type.label + " writes it.\n"
+                + "Off: each message appears complete, in one go.");
+        streamingCheck.setLayoutData(new GridData(SWT.RIGHT, SWT.CENTER, false, false));
+        streamingCheck.setSelection(streaming);
+        streamingCheck.addListener(SWT.Selection, new Listener() {
+            @Override public void handleEvent(Event event) {
+                streaming = streamingCheck.getSelection();
+                // Partials already on screen are completed by the message they belong to, so the
+                // transcript needs no rebuild; only what the projection draws next changes.
+                projection.setStreaming(streaming);
+            }
+        });
         stopButton = new Button(statusBar, SWT.PUSH);
         stopButton.setText("Stop");
         stopButton.setToolTipText("Interrupt the current turn (Esc)");
