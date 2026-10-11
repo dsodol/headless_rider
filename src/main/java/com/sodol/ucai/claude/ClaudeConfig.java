@@ -84,7 +84,9 @@ public final class ClaudeConfig extends SessionConfig {
                 .tools(tools).allowedTools(effectiveAllowedTools()).disallowedTools(effectiveDisallowedTools())
                 .settingSources(settingSources).settings(settings).strictMcpConfig(strictMcpConfig).flag("debug", debug)
                 .additionalDirectories(additionalDirectories.stream().map(Path::of).toList())
-                .partialMessages(true).replayUserMessages(true).mirrorTranscript(true);
+                // No partial messages: a reply arrives as one assistant message, instead of a
+                // journalled event per token that buries the saved conversation.
+                .replayUserMessages(true).mirrorTranscript(true);
         // An empty config is intentional: strict mode with MCP off must not inherit other servers.
         options.mcpServers(mcpServers == null ? new com.fasterxml.jackson.databind.ObjectMapper().createObjectNode() : mcpServers);
         if ("replace".equals(systemPromptMode) && !systemPrompt.isEmpty()) options.systemPrompt(systemPrompt);

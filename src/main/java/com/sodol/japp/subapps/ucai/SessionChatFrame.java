@@ -64,8 +64,6 @@ public final class SessionChatFrame extends ContentFrame implements DS_SingleRow
     @DS_ORM protected String caption = "Session";
     @DS_ORM protected boolean transcriptShowAll;
     @DS_ORM protected boolean rawPretty = true;
-    /** Off by default: a reply is drawn once the agent has finished writing it. */
-    @DS_ORM protected boolean streaming;
     @DS_ORM protected int selectedTab;
     @DS_ORM protected int transcriptWeight = 4;
     @DS_ORM protected int inputWeight = 1;
@@ -100,10 +98,14 @@ public final class SessionChatFrame extends ContentFrame implements DS_SingleRow
     private boolean statusActive, interrupting;
     private String statusMessage = "Ready";
     private long activityStarted;
+    /**
+     * Runs for the life of the frame: Stop follows live agent state, so it has to be re-checked
+     * even when no status event arrives. Only the elapsed-time text needs the full refresh.
+     */
     private final Runnable statusTicker = new Runnable() {
         @Override public void run() {
-            if (isDisposed() || !statusActive) return;
-            refreshStatus();
+            if (isDisposed()) return;
+            if (statusActive) refreshStatus(); else refreshStopButton();
             display.timerExec(1000, this);
         }
     };
@@ -203,7 +205,6 @@ public final class SessionChatFrame extends ContentFrame implements DS_SingleRow
             case CLAUDE -> new ClaudeTranscript(new ClaudeStore(store), id());
             case QWEN -> new QwenTranscript(new QwenStore(store), id());
         };
-        projection.setStreaming(streaming);
         transcript = new TranscriptView(tabs, getApp(), projection, type.label + ":", transcriptShowAll,
                 new Consumer<Boolean>() {
                     @Override public void accept(Boolean value) { transcriptShowAll = value; }
@@ -254,7 +255,7 @@ public final class SessionChatFrame extends ContentFrame implements DS_SingleRow
         bottomLayout.marginHeight = bottomLayout.marginWidth = bottomLayout.verticalSpacing = 0;
         bottom.setLayout(bottomLayout);
         Composite statusBar = new Composite(bottom, SWT.BORDER);
-        GridLayout statusLayout = new GridLayout(5, false);
+        GridLayout statusLayout = new GridLayout(4, false);
         statusLayout.marginWidth = 4;
         statusLayout.marginHeight = 2;
         statusBar.setLayout(statusLayout);
@@ -279,20 +280,6 @@ public final class SessionChatFrame extends ContentFrame implements DS_SingleRow
         });
         effortCombo.setLayoutData(new GridData(SWT.RIGHT, SWT.CENTER, false, false));
         effortCombo.addListener(SWT.Selection, applyModel);
-        final Button streamingCheck = new Button(statusBar, SWT.CHECK);
-        streamingCheck.setText("Streaming");
-        streamingCheck.setToolTipText("Show the reply as " + type.label + " writes it.\n"
-                + "Off: each message appears complete, in one go.");
-        streamingCheck.setLayoutData(new GridData(SWT.RIGHT, SWT.CENTER, false, false));
-        streamingCheck.setSelection(streaming);
-        streamingCheck.addListener(SWT.Selection, new Listener() {
-            @Override public void handleEvent(Event event) {
-                streaming = streamingCheck.getSelection();
-                // Partials already on screen are completed by the message they belong to, so the
-                // transcript needs no rebuild; only what the projection draws next changes.
-                projection.setStreaming(streaming);
-            }
-        });
         stopButton = new Button(statusBar, SWT.PUSH);
         stopButton.setText("Stop");
         stopButton.setToolTipText("Interrupt the current turn (Esc)");
@@ -334,6 +321,8 @@ public final class SessionChatFrame extends ContentFrame implements DS_SingleRow
             }
         };
         display.addFilter(SWT.KeyDown, escapeListener);
+        display.timerExec(-1, statusTicker);
+        display.timerExec(1000, statusTicker);
         Menu inputMenu = input.getInputText().getMenu();
         if (inputMenu != null) {
             new MenuItem(inputMenu, SWT.SEPARATOR);
@@ -514,8 +503,10 @@ public final class SessionChatFrame extends ContentFrame implements DS_SingleRow
             @Override public void accept(Void value, final Throwable error) {
                 ui(new Runnable() {
                     @Override public void run() {
-                        if (agent != current) return;
+                        // This frame's flag, whoever answered: a reload mid-stop must not leave
+                        // Stop disabled and requests unanswered for the rest of the session.
                         interrupting = false;
+                        if (agent != current) { refreshStatus(); return; }
                         if (error == null) refreshStatus();
                         else {
                             showStatus("Stop failed · " + error.getMessage(), current.isActive());
@@ -611,12 +602,19 @@ public final class SessionChatFrame extends ContentFrame implements DS_SingleRow
         long seconds = Math.max(0, (System.nanoTime() - activityStarted) / 1_000_000_000L);
         status.setText(statusMessage + (statusActive ? " · " + seconds + "s" : ""));
         status.setToolTipText(statusMessage + "\nStop or Esc interrupts the current turn.");
-        if (stopButton != null && !stopButton.isDisposed()) {
-            stopButton.setText(interrupting ? "Stopping…" : "Stop");
-            stopButton.setEnabled(canInterrupt());
-            stopButton.getParent().layout(true);
-        }
+        refreshStopButton();
         updateModelControls();
+    }
+
+    /** Cheap enough for the idle tick: nothing is touched unless the button actually changes. */
+    private void refreshStopButton() {
+        if (stopButton == null || stopButton.isDisposed()) return;
+        boolean allowed = canInterrupt();
+        String text = interrupting ? "Stopping…" : "Stop";
+        if (allowed == stopButton.getEnabled() && text.equals(stopButton.getText())) return;
+        stopButton.setText(text);
+        stopButton.setEnabled(allowed);
+        stopButton.getParent().layout(true);
     }
 
     private void pushChannel() {
@@ -953,7 +951,28 @@ public final class SessionChatFrame extends ContentFrame implements DS_SingleRow
         return super.getPersistenceSuffix();
     }
 
-    @Override public void prepareForExit(final Consumer<Boolean> callback) { finish(callback); }
+    /**
+     * App exit never waits on the agent: the close is started and the answer follows 10ms later, so
+     * a turn that will not settle, or a save blocked on the database, can neither stall the exit
+     * walk nor veto it. Nothing the user typed rides on that close: the journal is flushed per
+     * event and the draft text is backed up locally here.
+     */
+    @Override public void prepareForExit(final Consumer<Boolean> callback) {
+        if (backup != null && input != null && !input.isDisposed()) backup.save(input.getText());
+        if (agent != null && !closing) {
+            closing = true;
+            agent.close(input == null || input.isDisposed() ? null : draft(), new Consumer<Boolean>() {
+                @Override public void accept(Boolean saved) {
+                    ui(new Runnable() {
+                        @Override public void run() { closing = false; refreshStatus(); }
+                    });
+                }
+            });
+        }
+        display.timerExec(10, new Runnable() {
+            @Override public void run() { callback.accept(true); }
+        });
+    }
     @Override public void close() { handleCloseRequest(); }
     @Override public void handleCloseRequest() { closeAfterSaving(null); }
 

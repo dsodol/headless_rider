@@ -36,12 +36,10 @@ public final class ClaudeTranscript implements TranscriptView.IncrementalSource 
     private long lastTokens;
     private long cursor;
     private boolean all;
-    /** Set from the UI thread while a read runs on the projection's worker. */
-    private volatile boolean streaming = true;
+    /** A stop was journalled and its turn has not reported yet. */
+    private boolean stopRequested;
 
     public ClaudeTranscript(ClaudeStore store, UUID sessionId) { this.store = store; this.sessionId = sessionId; }
-
-    @Override public void setStreaming(boolean streaming) { this.streaming = streaming; }
 
     @Override public TranscriptView.Batch read(long from, boolean showAll) throws Exception {
         if (from != cursor || all != showAll) {
@@ -50,6 +48,7 @@ public final class ClaudeTranscript implements TranscriptView.IncrementalSource 
             streams.clear(); blocks.clear(); finished.clear();
             models.clear(); toolModels.clear(); messageTimes.clear();
             turnStart = null; contextWindow = 0; lastTextId = null; lastTokens = 0;
+            stopRequested = false;
             cursor = 0; all = showAll;
             if (from != 0) throw new IllegalStateException("Reload the transcript to reset its cursor.");
         }
@@ -81,7 +80,11 @@ public final class ClaudeTranscript implements TranscriptView.IncrementalSource 
         String eventMeta = meta + models.current(value).footer();
         String key = "event:" + event.sequence();
         eventTime = event.time();
-        if ("ucai/submission".equals(method)) { turnStart = event.time(); message(value.path("params"), key, meta, false, showAll, out); return; }
+        if ("ucai/submission".equals(method)) {
+            turnStart = event.time(); stopRequested = false;
+            message(value.path("params"), key, meta, false, showAll, out);
+            return;
+        }
         if ("ucai/channel".equals(method)) {
             put(out, key, Kind.CHANNEL, value.path("params").path("text").asText(), null, null, false, eventMeta);
             return;
@@ -92,6 +95,7 @@ public final class ClaudeTranscript implements TranscriptView.IncrementalSource 
             return;
         }
         if ("ucai/interrupted".equals(method)) {
+            stopRequested = true;
             put(out, key, Kind.SYSTEM, "Interrupted by you.", null, null, false, eventMeta);
             return;
         }
@@ -123,6 +127,10 @@ public final class ClaudeTranscript implements TranscriptView.IncrementalSource 
                     put(out, lastTextId, Kind.ASSISTANT, lastText, null, null, false,
                             lastTextMeta + com.sodol.ucai.session.TranscriptMeta.context(lastTokens, contextWindow));
                 boolean error = value.path("is_error").asBoolean() || !"success".equals(value.path("subtype").asText());
+                // A turn you stopped ends as error_during_execution: that is the stop, not a fault,
+                // and "Interrupted by you." has already reported it.
+                if (error && stopRequested) error = false;
+                stopRequested = false;
                 if (error || showAll) put(out, key, Kind.SYSTEM,
                         error ? "Claude turn failed: " + value.path("subtype").asText() + "\n"
                                 + value.path("errors").toPrettyString() + "\n" + value.path("result").asText()
@@ -238,10 +246,7 @@ public final class ClaudeTranscript implements TranscriptView.IncrementalSource 
                 default -> { }
             }
         }
-        // The deltas are always folded into the block, so the completed message still matches it;
-        // with streaming off only the drawing waits for that message.
-        if (streaming)
-            render(id, index, block, messageTimes.getOrDefault(id, meta) + models.message(id).footer(), showAll, out);
+        render(id, index, block, messageTimes.getOrDefault(id, meta) + models.message(id).footer(), showAll, out);
     }
     private static String blockText(JsonNode block) {
         return block.path("type").asText().equals("thinking") ? block.path("thinking").asText() : block.path("text").asText();

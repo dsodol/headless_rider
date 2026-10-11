@@ -100,12 +100,6 @@ public class TranscriptView extends Composite {
 
         /** Shown until the source produces displayable messages. */
         default String emptyNote() { return "No messages to display yet."; }
-
-        /**
-         * Live partials are a display choice: with streaming off, a source keeps following the
-         * deltas but shows a reply only once the agent has finished writing it.
-         */
-        default void setStreaming(boolean streaming) { }
     }
 
     /** An id identifies a displayed item across deltas, final events and native-thread replay. */

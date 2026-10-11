@@ -346,6 +346,9 @@ public final class ClaudeAgent implements SessionAgent {
                 @Override public void run() throws Exception {
                     listener.status("Stopping…", true);
                     interrupted = true;
+                    // Journal the intent before Claude reacts to it: the turn's own result arrives
+                    // first otherwise, and an interrupted turn reports error_during_execution.
+                    if (lease != null) record("local", event("ucai/interrupted", obj()));
                     ClaudeCodeClient current = client;
                     boolean graceful = false;
                     if (current != null && current.isAlive() && !submitting.get() && nativePending.get() == 0
@@ -366,10 +369,7 @@ public final class ClaudeAgent implements SessionAgent {
                     turns.clear();
                     channelActive = false;
                     clearRequests();
-                    if (lease != null) {
-                        record("local", event("ucai/interrupted", obj()));
-                        persistState(graceful ? "idle" : "disconnected");
-                    }
+                    if (lease != null) persistState(graceful ? "idle" : "disconnected");
                     if (graceful) interrupted = false;
                     listener.status(graceful ? "Interrupted" : "Interrupted · send or reconnect to resume", false);
                 }

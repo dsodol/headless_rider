@@ -43,10 +43,6 @@ public final class CodexTranscript implements TranscriptView.IncrementalSource {
     private volatile Map<String, String> modelDefaults = Map.of();
     private long cursor;
     private boolean all;
-    /** Set from the UI thread while a read runs on the projection's worker. */
-    private volatile boolean streaming = true;
-
-    @Override public void setStreaming(boolean streaming) { this.streaming = streaming; }
 
     /** Set from the catalogue once it is known; display only, so it never resets the cursor. */
     public void setModelDefaults(Map<String, String> defaults) {
@@ -250,8 +246,7 @@ public final class CodexTranscript implements TranscriptView.IncrementalSource {
             }
             itemTimes.putIfAbsent(key, meta);
             itemModels.putIfAbsent(key, models.turn(turn, true));
-            // The item keeps growing either way; with streaming off, item/completed draws it once.
-            if (streaming) render(key, item, itemTimes.get(key), showAll, out);
+            render(key, item, itemTimes.get(key), showAll, out);
             return;
         }
         if ("turn/plan/updated".equals(method)) {

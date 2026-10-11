@@ -32,10 +32,6 @@ public final class QwenTranscript implements TranscriptView.IncrementalSource {
     private final Map<String, java.time.Instant> turnStarts = new LinkedHashMap<>();
     private long cursor;
     private boolean all;
-    /** Set from the UI thread while a read runs on the projection's worker. */
-    private volatile boolean streaming = true;
-
-    @Override public void setStreaming(boolean streaming) { this.streaming = streaming; }
 
     private static final class Stream {
         final StringBuilder content = new StringBuilder();
@@ -146,8 +142,6 @@ public final class QwenTranscript implements TranscriptView.IncrementalSource {
                 stream.arguments.get(index).append(part.path("function").path("arguments").asText());
             }
         }
-        // The chunks keep accumulating either way; with streaming off, the saved message draws them once.
-        if (!streaming) return;
         if (!stream.reasoning.isEmpty())
             put(out, "qwen:" + id + ":thinking", Kind.THINKING, stream.reasoning.toString(), null, null, false, meta);
         if (!stream.content.isEmpty())
