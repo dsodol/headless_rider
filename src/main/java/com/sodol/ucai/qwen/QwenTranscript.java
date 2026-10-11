@@ -32,6 +32,8 @@ public final class QwenTranscript implements TranscriptView.IncrementalSource {
     private final Map<String, java.time.Instant> turnStarts = new LinkedHashMap<>();
     private long cursor;
     private boolean all;
+    /** Event being projected, stamped on everything it produces so items can locate their raw. */
+    private long sequence;
 
     private static final class Stream {
         final StringBuilder content = new StringBuilder();
@@ -68,6 +70,7 @@ public final class QwenTranscript implements TranscriptView.IncrementalSource {
     }
 
     public void project(QwenStore.Event event, boolean showAll, Map<String, TranscriptView.Update> out) {
+        sequence = event.sequence();
         JsonNode value = event.payload();
         JsonNode params = value.path("params");
         ModelState state = models.observe(value);
@@ -183,8 +186,8 @@ public final class QwenTranscript implements TranscriptView.IncrementalSource {
             put(out, "qwen:" + id + ":length", Kind.SYSTEM, "Reply reached the output token limit.", null, null, true, meta);
     }
 
-    private static void put(Map<String, TranscriptView.Update> out, String id, Kind kind, String text,
-                            String tool, String toolId, boolean error, String meta) {
-        out.put(id, new TranscriptView.Update(id, new Entry(kind, text, tool, toolId, error, meta)));
+    private void put(Map<String, TranscriptView.Update> out, String id, Kind kind, String text,
+                     String tool, String toolId, boolean error, String meta) {
+        out.put(id, new TranscriptView.Update(id, new Entry(kind, text, tool, toolId, error, meta), sequence));
     }
 }

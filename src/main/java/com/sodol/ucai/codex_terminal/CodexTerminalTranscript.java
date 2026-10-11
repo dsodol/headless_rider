@@ -42,7 +42,7 @@ public final class CodexTerminalTranscript implements TranscriptView.Incremental
             Entry entry = entry(event.payload());
             // showAll keeps the quieter system lines that the parser marks as such.
             if (entry != null && (showAll || entry.kind() != Kind.SYSTEM))
-                updates.add(new TranscriptView.Update("entry:" + event.sequence(), entry));
+                updates.add(new TranscriptView.Update("entry:" + event.sequence(), entry, event.sequence()));
             cursor = event.sequence();
         }
         if (!events.isEmpty())

@@ -11,7 +11,11 @@ import org.eclipse.swt.layout.GridLayout;
 import org.eclipse.swt.widgets.Button;
 import org.eclipse.swt.widgets.Composite;
 import org.eclipse.swt.widgets.Display;
+import org.eclipse.swt.widgets.Event;
 import org.eclipse.swt.widgets.Label;
+import org.eclipse.swt.widgets.Listener;
+import org.eclipse.swt.widgets.Menu;
+import org.eclipse.swt.widgets.MenuItem;
 import org.eclipse.swt.widgets.MessageBox;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -21,7 +25,9 @@ import java.lang.invoke.MethodHandles;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.HashSet;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
@@ -102,8 +108,14 @@ public class TranscriptView extends Composite {
         default String emptyNote() { return "No messages to display yet."; }
     }
 
-    /** An id identifies a displayed item across deltas, final events and native-thread replay. */
-    public record Update(String id, CcTranscriptReader.Entry entry) { }
+    /**
+     * An id identifies a displayed item across deltas, final events and native-thread replay.
+     * {@code sequence} is the stored event the item was last projected from, 0 when the source has
+     * no event numbering; it is what lets a message find itself in the raw journal.
+     */
+    public record Update(String id, CcTranscriptReader.Entry entry, long sequence) {
+        public Update(String id, CcTranscriptReader.Entry entry) { this(id, entry, 0); }
+    }
     public record Batch(List<Update> updates, long cursor) { }
 
     private final IncrementalSource incrementalSource;
@@ -124,6 +136,10 @@ public class TranscriptView extends Composite {
     private final Label statusLabel;
     private final Label rawProgress;
     private final Set<String> renderedRawItems = new HashSet<>();
+    /** Displayed item to the stored event it came from, for "Locate in raw". */
+    private final Map<String, Long> sequences = new HashMap<>();
+    private Consumer<Long> locateHandler;
+    private String pendingLocate;  // raw item awaited while the journal is still being read
 
     private Supplier<List<Path>> trackedFiles = List::of;
     private List<Path> linkedPaths;
@@ -291,6 +307,7 @@ public class TranscriptView extends Composite {
         backlogItems = 0;
         backlogStarted = System.nanoTime();
         renderedRawItems.clear();
+        sequences.clear(); // a rebuild re-projects every item; pendingLocate survives for the retry
         if (rawProgress != null) rawProgress.setText("0 events loaded");
         generation++;
         lastReadError = null;
@@ -497,6 +514,7 @@ public class TranscriptView extends Composite {
             int end = start;
             while (end < updates.size() && end - start < RENDER_CHUNK_ITEMS) {
                 Update update = updates.get(end);
+                if (update.sequence() > 0) sequences.put(update.id(), update.sequence());
                 String item = "upsertTranscriptItem(" + HeadlessRiderFrame.toJs(update.id())
                         + ",function(){return " + renderScript(update.entry()) + ";});";
                 // Keep a single large event intact, but do not queue more events behind it.
@@ -522,6 +540,10 @@ public class TranscriptView extends Composite {
                         for (int i = start; i < next; i++) renderedRawItems.add(updates.get(i).id());
                         rawProgress.setText(renderedRawItems.size() + " events loaded");
                         rawProgress.getParent().layout();
+                        if (pendingLocate != null && renderedRawItems.contains(pendingLocate)) {
+                            revealItem(pendingLocate);
+                            pendingLocate = null;
+                        }
                     }
                     if (last) {
                         offset = cursor;
@@ -626,11 +648,62 @@ public class TranscriptView extends Composite {
         exec("setTrackedFiles(" + JSON.valueToTree(fileLinks.aliases()) + ")");
     }
 
+    /**
+     * Offers "Locate in raw" on a message, reporting the stored event it was projected from. The
+     * menu appears only once a handler is set, so a view without a raw counterpart keeps the
+     * browser's own context menu.
+     */
+    public void setLocateHandler(Consumer<Long> handler) { locateHandler = handler; }
+
+    /**
+     * Scroll this (raw) view to the event an item came from and flash it. The journal may not have
+     * been read that far yet, so an absent event is remembered and revealed as soon as it renders.
+     */
+    public void locate(long sequence) {
+        if (isDisposed() || !raw || sequence <= 0) return;
+        String id = "raw:" + sequence;
+        if (renderedRawItems.contains(id)) { revealItem(id); return; }
+        pendingLocate = id;
+        consumeNewLines();
+    }
+
+    private void revealItem(String id) {
+        exec("var el=_transcriptItems[" + HeadlessRiderFrame.toJs(id) + "];if(el){"
+                + "el.scrollIntoView({block:'center'});"
+                + "var previous=el.style.backgroundColor;el.style.backgroundColor='#fff3b0';"
+                + "setTimeout(function(){el.style.backgroundColor=previous;},1500);}");
+    }
+
+    private void showItemMenu(String itemId) {
+        Long event = sequences.get(itemId);
+        if (locateHandler == null || event == null || event <= 0) return;
+        final long sequence = event;
+        final Menu menu = new Menu(getShell(), SWT.POP_UP);
+        MenuItem locate = new MenuItem(menu, SWT.PUSH);
+        locate.setText("Locate in raw");
+        locate.addListener(SWT.Selection, new Listener() {
+            @Override public void handleEvent(Event selection) { locateHandler.accept(sequence); }
+        });
+        menu.addListener(SWT.Hide, new Listener() {
+            @Override public void handleEvent(Event hidden) {
+                getDisplay().asyncExec(new Runnable() {
+                    @Override public void run() { if (!menu.isDisposed()) menu.dispose(); }
+                });
+            }
+        });
+        menu.setLocation(getDisplay().getCursorLocation());
+        menu.setVisible(true);
+    }
+
     private void onFileLink(String message) {
         if (isDisposed() || !pageReady) return;
         try {
             if (raw && RawMessages.copyMessage(message)) return;
             JsonNode request = JSON.readTree(message);
+            if ("item-menu".equals(request.path("type").asText())) {
+                showItemMenu(request.path("id").asText());
+                return;
+            }
             if (!"tracked-file".equals(request.path("type").asText())) return;
             JsonNode lineNode = request.path("line");
             if (!lineNode.isIntegralNumber() || !lineNode.canConvertToInt() || lineNode.asInt() < 1) return;

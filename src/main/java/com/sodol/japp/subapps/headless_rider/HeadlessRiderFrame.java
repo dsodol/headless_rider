@@ -221,6 +221,7 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
                 var current = render();
                 if (!current) return;
                 _transcriptItems[id] = current;
+                if (current.dataset) current.dataset.itemId = id;
                 if (parent && parent.isConnected) parent.replaceChild(current, old);
                 else if (old) old.remove();
                 body = current.querySelector('.content, .tool-body');
@@ -271,6 +272,16 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
                 d.textContent = text;
                 document.getElementById('chat').appendChild(d);
             }
+            // Right-click a message: report which item it was and let the app offer the commands.
+            // Anywhere else keeps the browser's own menu.
+            document.addEventListener('contextmenu', function(e) {
+                if (!window.chrome || !window.chrome.webview) return;
+                var el = e.target;
+                while (el && !(el.dataset && el.dataset.itemId)) el = el.parentElement;
+                if (!el) return;
+                e.preventDefault();
+                window.chrome.webview.postMessage(JSON.stringify({type:'item-menu', id:el.dataset.itemId}));
+            });
             function toolSummary(name, inp) {
                 function trunc(s, n) { return s.length > n ? s.substring(0, n) + '...' : s; }
                 try {

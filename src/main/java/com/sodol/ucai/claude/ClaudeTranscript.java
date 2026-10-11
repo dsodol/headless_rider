@@ -38,6 +38,8 @@ public final class ClaudeTranscript implements TranscriptView.IncrementalSource 
     private boolean all;
     /** A stop was journalled and its turn has not reported yet. */
     private boolean stopRequested;
+    /** Event being projected, stamped on everything it produces so items can locate their raw. */
+    private long sequence;
 
     public ClaudeTranscript(ClaudeStore store, UUID sessionId) { this.store = store; this.sessionId = sessionId; }
 
@@ -71,6 +73,7 @@ public final class ClaudeTranscript implements TranscriptView.IncrementalSource 
     }
 
     public void project(ClaudeStore.Event event, boolean showAll, Map<String, TranscriptView.Update> out) {
+        sequence = event.sequence();
         JsonNode value = event.payload();
         String method = value.path("method").asText();
         models.observe(value, event.direction());
@@ -288,8 +291,8 @@ public final class ClaudeTranscript implements TranscriptView.IncrementalSource 
             default -> value.toPrettyString();
         };
     }
-    private static void put(Map<String, TranscriptView.Update> out, String id, Kind kind, String text,
-                            String tool, String toolId, boolean error, String meta) {
-        out.put(id, new TranscriptView.Update(id, new Entry(kind, text, tool, toolId, error, meta)));
+    private void put(Map<String, TranscriptView.Update> out, String id, Kind kind, String text,
+                     String tool, String toolId, boolean error, String meta) {
+        out.put(id, new TranscriptView.Update(id, new Entry(kind, text, tool, toolId, error, meta), sequence));
     }
 }

@@ -73,6 +73,6 @@ public final class SessionRawMessages implements TranscriptView.IncrementalSourc
                 if (!details.isEmpty()) meta += " · " + details;
             } else text = trace.toString();
         }
-        return new TranscriptView.Update("raw:" + sequence, new Entry(Kind.CHANNEL, text, label, null, false, meta));
+        return new TranscriptView.Update("raw:" + sequence, new Entry(Kind.CHANNEL, text, label, null, false, meta), sequence);
     }
 }

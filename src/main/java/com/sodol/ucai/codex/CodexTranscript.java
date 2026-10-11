@@ -43,6 +43,8 @@ public final class CodexTranscript implements TranscriptView.IncrementalSource {
     private volatile Map<String, String> modelDefaults = Map.of();
     private long cursor;
     private boolean all;
+    /** Event being projected, stamped on everything it produces so items can locate their raw. */
+    private long sequence;
 
     /** Set from the catalogue once it is known; display only, so it never resets the cursor. */
     public void setModelDefaults(Map<String, String> defaults) {
@@ -126,6 +128,7 @@ public final class CodexTranscript implements TranscriptView.IncrementalSource {
 
     /** Public for protocol fixture checks without starting Codex, SWT or PostgreSQL. */
     public void project(CodexStore.Event event, boolean showAll, Map<String, TranscriptView.Update> out) {
+        sequence = event.sequence();
         JsonNode envelope = event.payload();
         String method = envelope.path("method").asText();
         if ("ucai/raw".equals(method)) return; // Raw tab owns transport/process observations.
@@ -361,8 +364,8 @@ public final class CodexTranscript implements TranscriptView.IncrementalSource {
         return result.toString();
     }
 
-    private static void put(Map<String, TranscriptView.Update> out, String id, Kind kind, String text,
-                            String tool, String toolId, boolean error, String meta) {
-        out.put(id, new TranscriptView.Update(id, new Entry(kind, text, tool, toolId, error, meta)));
+    private void put(Map<String, TranscriptView.Update> out, String id, Kind kind, String text,
+                     String tool, String toolId, boolean error, String meta) {
+        out.put(id, new TranscriptView.Update(id, new Entry(kind, text, tool, toolId, error, meta), sequence));
     }
 }

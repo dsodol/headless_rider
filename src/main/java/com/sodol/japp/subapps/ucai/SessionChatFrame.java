@@ -234,6 +234,15 @@ public final class SessionChatFrame extends ContentFrame implements DS_SingleRow
                     @Override public void accept(Boolean value) { rawPretty = value; }
                 });
         rawTab.setControl(rawMessages);
+        final CTabItem rawItem = rawTab;
+        transcript.setLocateHandler(new Consumer<Long>() {
+            @Override public void accept(Long sequence) {
+                tabs.setSelection(rawItem);
+                selectedTab = tabs.getSelectionIndex(); // setSelection does not fire SWT.Selection
+                rawMessages.onRevealed();
+                rawMessages.locate(sequence);
+            }
+        });
         if (type == AgentType.CODEX_TERMINAL) buildTerminal();
         if (type == AgentType.CLAUDE) {
             CTabItem observerTab = new CTabItem(tabs, SWT.NONE);
