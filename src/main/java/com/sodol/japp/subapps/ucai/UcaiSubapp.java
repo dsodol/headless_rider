@@ -52,11 +52,11 @@ public class UcaiSubapp extends Subapp implements DS_SingleRowCfg, com.sodol.jap
     private static final Logger log = LoggerFactory.getLogger(MethodHandles.lookup().lookupClass());
 
     @DS_ORM @DS_Label("PostgreSQL URL")
-    protected String databaseUrl = "jdbc:postgresql://localhost:5432/ucai";
+    protected String databaseUrl = DatabaseSettings.DEFAULTS.url();
     @DS_ORM @DS_Label("PostgreSQL user")
-    protected String databaseUser = "postgres";
+    protected String databaseUser = DatabaseSettings.DEFAULTS.user();
     @DS_ORM @DS_Label("PostgreSQL password")
-    protected String databasePassword = "";
+    protected String databasePassword = DatabaseSettings.DEFAULTS.password();
 
     @DS_ORM @DS_Label("Agent home directories (applied on next connection)")
     protected com.sodol.ucai.session.AgentHomes agentHomes = new com.sodol.ucai.session.AgentHomes();
