@@ -38,10 +38,8 @@ public final class SessionRawMessages implements TranscriptView.IncrementalSourc
             }
             case CLAUDE -> {
                 for (ClaudeStore.Event event : new ClaudeStore(projects).events(sessionId, cursor, 200)) {
-                    // The messages exchanged with Claude. UCAI's own notes (launch, submission, model
-                    // settings, and older journals' pipe text and write receipts) stay in the journal
-                    // for the transcript, but are not messages.
-                    if (!"local".equals(event.direction()))
+                    // The messages exchanged with Claude, and what the process did beside them.
+                    if (!"local".equals(event.direction()) || processObservation(event.payload()))
                         updates.add(project(event.sequence(), event.time(), event.direction(), event.payload()));
                     next = event.sequence();
                 }
@@ -56,8 +54,20 @@ public final class SessionRawMessages implements TranscriptView.IncrementalSourc
         return new TranscriptView.Batch(updates, next);
     }
 
+    /**
+     * A local note that belongs beside the messages: what the process did, as the launch with its
+     * arguments, the pid it started with, stderr, a failed write, its exit. The pipe text (stdin,
+     * stdout) is left out, being the messages themselves in journals written before they were
+     * parsed, and UCAI's own notes - submission, model settings, errors - are the transcript's.
+     */
+    private static boolean processObservation(JsonNode payload) {
+        if (!"ucai/raw".equals(payload.path("method").asText())) return false;
+        String kind = payload.path("params").path("kind").asText();
+        return !"stdin".equals(kind) && !"stdout".equals(kind);
+    }
+
     @Override public String emptyNote() {
-        if (type == AgentType.CLAUDE) return "No messages yet. Each message sent to or received from Claude Code appears here once.";
+        if (type == AgentType.CLAUDE) return "No messages yet. Each message sent to or received from Claude Code appears here once, beside the launch, stderr and exit of the process itself.";
         return "No session activity recorded yet. Process launches, arguments, raw stdin/stdout, stderr and local events appear here when the agent starts.";
     }
 
