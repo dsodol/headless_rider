@@ -684,11 +684,19 @@ public final class SessionChatFrame extends ContentFrame implements DS_SingleRow
         if (agent.isClosed()) startAgent();
         submittedDraft = draft();
         submissionId = UUID.randomUUID().toString();
-        backup.save(input.getText());
+        final String text = input.getText();
+        final List<Path> files = input.getAttachedFiles();
+        backup.save(text);
         final String pending = submissionId;
+        final JsonNode sentDraft = submittedDraft;
         log.debug("Session {}: submitting {}, agentType={}", sessionId, pending, type);
+        // The message leaves the input and enters the transcript now, not when the agent confirms
+        // it: that waits for a launch, the journal and the pipe. Every projection shows a
+        // submission as user:<id>, so the stored event replaces this item in place.
+        input.clearAndFocus();
+        showSent(pending, text, files);
         showStatus("Submitting…", true);
-        agent.sendAsync(pending, input.getText(), input.getAttachedFiles()).whenComplete(new BiConsumer<Void, Throwable>() {
+        agent.sendAsync(pending, text, files).whenComplete(new BiConsumer<Void, Throwable>() {
             @Override public void accept(Void value, Throwable error) {
                 log.debug("Session {}: submission {} completed, success={}", sessionId, pending, error == null);
                 if (error != null) ui(new Runnable() {
@@ -698,10 +706,24 @@ public final class SessionChatFrame extends ContentFrame implements DS_SingleRow
                             submittedDraft = null;
                             refreshStatus();
                         }
+                        // Unsent text returns to the input unless something new was typed there.
+                        if (input != null && !input.isDisposed() && input.getText().isEmpty()
+                                && input.getAttachedFiles().isEmpty()) restoreDraft(sentDraft);
+                        // The journal decides what was submitted; drop the item shown ahead of it.
+                        if (transcript != null && !transcript.isDisposed()) transcript.reload();
                     }
                 });
             }
         });
+    }
+
+    private void showSent(String id, String text, List<Path> files) {
+        if (transcript == null || transcript.isDisposed()) return;
+        StringBuilder shown = new StringBuilder(text);
+        for (Path file : files) shown.append(shown.isEmpty() ? "" : "\n").append("[Attachment] ").append(file);
+        transcript.showNow("user:" + id, new com.sodol.japp.subapps.headless_rider.CcTranscriptReader.Entry(
+                com.sodol.japp.subapps.headless_rider.CcTranscriptReader.Kind.USER, shown.toString(), null, null, false,
+                com.sodol.ucai.session.TranscriptMeta.time(java.time.Instant.now())));
     }
 
     /**
@@ -1151,7 +1173,7 @@ public final class SessionChatFrame extends ContentFrame implements DS_SingleRow
             ui(new Runnable() {
                 @Override public void run() {
                     if (id.equals(submissionId)) {
-                        if (draft().equals(submittedDraft)) input.clearAndFocus();
+                        // send() already cleared the input; anything there now is a new draft.
                         lastDraft = CodexAgent.emptyDraft();
                         submissionId = null;
                         submittedDraft = null;

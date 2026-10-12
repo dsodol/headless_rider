@@ -652,6 +652,17 @@ public class TranscriptView extends Composite {
     }
 
     /**
+     * Shows an item before its stored event is read, as a sent message is shown before the agent
+     * has confirmed it. The source later projects the same id and replaces it in place. The read
+     * cursor does not move, and a reload drops the item until its event is stored.
+     */
+    public void showNow(String id, CcTranscriptReader.Entry entry) {
+        if (isDisposed() || raw || !pageReady) return;
+        exec("var note=document.getElementById('__transcript_empty');if(note)note.remove();"
+                + "upsertTranscriptItem(" + HeadlessRiderFrame.toJs(id) + ",function(){return " + renderScript(entry) + ";});");
+    }
+
+    /**
      * Offers "Locate in raw" on a message, reporting the stored event it was projected from. The
      * menu appears only once a handler is set, so a view without a raw counterpart keeps the
      * browser's own context menu.
