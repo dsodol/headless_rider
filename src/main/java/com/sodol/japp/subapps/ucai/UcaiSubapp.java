@@ -69,6 +69,11 @@ public class UcaiSubapp extends Subapp implements DS_SingleRowCfg, com.sodol.jap
 
     public boolean claudeChannelServer() { return claudeChannelServer; }
 
+    // Off unless chosen: it opens a token-protected loopback port. Read-only, so it never starts an agent
+    // beside a session tab. It takes any free port; clients read the address from the discovery file.
+    @DS_ORM @DS_Label("Serve read-only HTTP API (address in data_runtime/http-api-app.json)")
+    protected boolean httpApi = false;
+
     // Last native model listing per agent. Models retire on published dates, so a built-in list
     // goes stale; this keeps the real catalogue in the pickers without a native call on open.
     @DS_ORM @DS_No_UI_Gen protected String codexModelCatalogue = "";
@@ -133,6 +138,9 @@ public class UcaiSubapp extends Subapp implements DS_SingleRowCfg, com.sodol.jap
     private ProjectCatalog catalog = ProjectCatalog.empty();
     private DatabaseSettings loadedSettings;
     private ExecutorService worker;
+    // Starts and stops the HTTP API in order; httpServer is only touched on this thread.
+    private ExecutorService httpHost;
+    private com.sodol.ucai.http.UcaiHttpServer httpServer;
     private boolean busy;
     private boolean refreshRequired;
     private volatile boolean stopped;
@@ -170,6 +178,74 @@ public class UcaiSubapp extends Subapp implements DS_SingleRowCfg, com.sodol.jap
         promptLibrariesMenuItem.addListener(SWT.Selection, new Listener() {
             @Override public void handleEvent(Event event) { editPromptLibraries(); }
         });
+        httpHost = Executors.newSingleThreadExecutor(new ThreadFactory() {
+            @Override public Thread newThread(Runnable work) {
+                Thread thread = new Thread(work, "ucai-http-host");
+                thread.setDaemon(true);
+                return thread;
+            }
+        });
+        if (httpApi) restartHttpApi();
+    }
+
+    @Override public void onOptionsDlgApply(com.sodol.japp.ui.options.CfgUI cfgUI) {
+        boolean served = httpApi;
+        DatabaseSettings before = getDatabaseSettings();
+        super.onOptionsDlgApply(cfgUI);
+        if (httpApi != served || (httpApi && !before.equals(getDatabaseSettings()))) restartHttpApi();
+    }
+
+    private Path httpDiscoveryFile() {
+        return app.getWorkingDirectory().resolve("data_runtime/http-api-app.json");
+    }
+
+    /** Stops any running HTTP API, then starts one when the option is on. The database work runs off the UI thread. */
+    private void restartHttpApi() {
+        final boolean serve = httpApi;
+        final DatabaseSettings settings = getDatabaseSettings();
+        final Path workingDirectory = app.getWorkingDirectory();
+        final com.sodol.ucai.qwen.QwenSettings qwenSettings = qwenSettings();
+        final Display display = app.getDisplay();
+        httpHost.submit(new Runnable() {
+            @Override public void run() {
+                stopHttpApi();
+                if (!serve) return;
+                try {
+                    ProjectStore store = createProjectStore(settings);
+                    store.initialize();
+                    Path tokenFile = com.sodol.ucai.http.UcaiHttpApi.defaultTokenFile(workingDirectory);
+                    String token = com.sodol.ucai.http.UcaiHttpApi.token(tokenFile);
+                    httpServer = new com.sodol.ucai.http.UcaiHttpServer(store, workingDirectory, 0, token,
+                            null, null, qwenSettings, true);
+                    httpServer.start();
+                    // Replaces a file a crashed run left behind; its pid tells a client whether it is current.
+                    java.nio.file.Files.writeString(httpDiscoveryFile(),
+                            com.sodol.ucai.http.UcaiHttpApi.discovery(httpServer.url(), tokenFile, store.schema()));
+                    log.info("UCAI HTTP API (read-only): {}", httpServer.url());
+                } catch (final Exception error) {
+                    log.error("Could not start the UCAI HTTP API", error);
+                    stopHttpApi();
+                    if (stopped || display.isDisposed()) return;
+                    display.asyncExec(new Runnable() {
+                        @Override public void run() {
+                            if (!stopped) showError(new IllegalStateException("Could not start the UCAI HTTP API: "
+                                    + error.getMessage(), error));
+                        }
+                    });
+                }
+            }
+        });
+    }
+
+    /** Runs on httpHost. */
+    private void stopHttpApi() {
+        if (httpServer == null) return;
+        try { httpServer.close(); }
+        catch (Exception error) { log.warn("UCAI HTTP API did not stop cleanly", error); }
+        httpServer = null;
+        try { java.nio.file.Files.deleteIfExists(httpDiscoveryFile()); }
+        catch (java.io.IOException error) { log.warn("Could not remove {}", httpDiscoveryFile(), error); }
+        log.info("UCAI HTTP API stopped");
     }
 
     public DatabaseSettings getDatabaseSettings() {
@@ -477,6 +553,13 @@ public class UcaiSubapp extends Subapp implements DS_SingleRowCfg, com.sodol.jap
         stopped = true;
         saveSubapp();
         if (worker != null) worker.shutdownNow();
+        if (httpHost != null) {
+            // Not waited for, so exit stays immediate; the daemon thread stops the server if the JVM lets it.
+            httpHost.submit(new Runnable() {
+                @Override public void run() { stopHttpApi(); }
+            });
+            httpHost.shutdown();
+        }
         if (projectDialog != null && !projectDialog.isDisposed()) projectDialog.getShell().dispose();
         if (importDialog != null && !importDialog.isDisposed()) importDialog.getShell().dispose();
         if (newSessionMenuItem != null && !newSessionMenuItem.isDisposed()) newSessionMenuItem.dispose();

@@ -63,6 +63,7 @@ public final class UcaiHttpServer implements AutoCloseable {
     private final CountDownLatch stopped = new CountDownLatch(1);
     private final ReentrantReadWriteLock lifecycle = new ReentrantReadWriteLock();
     private final HttpServer server;
+    private final boolean readOnly;
     private boolean stopping;
 
     public UcaiHttpServer(ProjectStore projects, Path workingDirectory, int port, String token) throws Exception {
@@ -83,6 +84,14 @@ public final class UcaiHttpServer implements AutoCloseable {
     /** A null Qwen configuration loads the saved application endpoints and the default cloud storage directory. */
     public UcaiHttpServer(ProjectStore projects, Path workingDirectory, int port, String token,
                           List<String> commandOverride, List<String> claudeCommandOverride, QwenSettings qwen) throws Exception {
+        this(projects, workingDirectory, port, token, commandOverride, claudeCommandOverride, qwen, false);
+    }
+
+    /** Read-only answers GETs and refuses every POST, so it never starts an agent. */
+    public UcaiHttpServer(ProjectStore projects, Path workingDirectory, int port, String token,
+                          List<String> commandOverride, List<String> claudeCommandOverride, QwenSettings qwen,
+                          boolean readOnly) throws Exception {
+        this.readOnly = readOnly;
         if (token == null || token.length() < 32 || !token.matches("[A-Za-z0-9_-]+"))
             throw new IllegalArgumentException("HTTP token must contain at least 32 URL-safe characters.");
         this.projects = projects;
@@ -128,6 +137,8 @@ public final class UcaiHttpServer implements AutoCloseable {
             if (!path.startsWith("/api/v1/")) throw new ApiError(404, "Endpoint does not exist.");
             if (!List.of("GET", "POST").contains(exchange.getRequestMethod()))
                 throw new ApiError(405, "Use GET or POST.");
+            if (readOnly && "POST".equals(exchange.getRequestMethod()))
+                throw new ApiError(405, "HTTP API is read-only.");
             JsonNode body = "POST".equals(exchange.getRequestMethod()) ? body(exchange) : object();
             String route = path.substring("/api/v1/".length());
             if ("shutdown".equals(route)) {

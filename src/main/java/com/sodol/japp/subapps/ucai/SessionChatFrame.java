@@ -297,6 +297,10 @@ public final class SessionChatFrame extends ContentFrame implements DS_SingleRow
         stopButton.addListener(SWT.Selection, new Listener() {
             @Override public void handleEvent(Event event) { interruptAgent(); }
         });
+        // The pickers are mouse-only, so keys typed after a pick reach the input rather than change the model.
+        statusBar.setTabList(new Control[] { stopButton });
+        keepFocusOff(modelCombo);
+        keepFocusOff(effortCombo);
         Menu statusMenu = new Menu(status);
         status.setMenu(statusMenu);
         statusMenu.addListener(SWT.Show, new Listener() {
@@ -546,6 +550,24 @@ public final class SessionChatFrame extends ContentFrame implements DS_SingleRow
         boolean allowed = !modelApplying && writable && !closing && agent != null && !agent.isActive();
         if (modelCombo != null && !modelCombo.isDisposed()) modelCombo.setEnabled(allowed);
         if (effortCombo != null && !effortCombo.isDisposed()) effortCombo.setEnabled(allowed);
+    }
+
+    /** SWT has no NO_FOCUS for a Windows Combo: a click focuses it, so focus goes back once its list closes. */
+    private void keepFocusOff(final Combo combo) {
+        combo.addListener(SWT.FocusIn, new Listener() {
+            @Override public void handleEvent(Event event) { returnFocusAfterList(combo); }
+        });
+    }
+
+    private void returnFocusAfterList(final Combo combo) {
+        display.timerExec(100, new Runnable() {
+            @Override public void run() {
+                if (combo.isDisposed() || !combo.isFocusControl()) return;
+                if (combo.getListVisible()) { returnFocusAfterList(combo); return; }
+                boolean moved = inputUsable() && input != null && !input.isDisposed() && input.getInputText().setFocus();
+                if (!moved && tabs != null && !tabs.isDisposed()) tabs.setFocus();
+            }
+        });
     }
 
     private void fill(Combo combo, List<String> values, String selected) {

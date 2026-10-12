@@ -16,6 +16,32 @@ import java.util.UUID;
 
 /** Standalone, SWT-free HTTP entry point using UCAI's saved PostgreSQL settings. */
 public final class UcaiHttpApi {
+    /** Shared by this CLI and the server UcaiSubapp hosts, so one token opens either. */
+    public static Path defaultTokenFile(Path workingDirectory) {
+        return workingDirectory.resolve("data_runtime/http-api-token");
+    }
+
+    /** The bearer token in the file, generated on first use. */
+    public static String token(Path tokenFile) throws java.io.IOException {
+        Files.createDirectories(tokenFile.getParent());
+        if (!Files.exists(tokenFile)) {
+            byte[] bytes = new byte[32];
+            new SecureRandom().nextBytes(bytes);
+            try {
+                Files.writeString(tokenFile, Base64.getUrlEncoder().withoutPadding().encodeToString(bytes) + "\n",
+                        StandardOpenOption.CREATE_NEW);
+            } catch (FileAlreadyExistsException ignored) { /* Another local startup generated it. */ }
+        }
+        return Files.readString(tokenFile).trim();
+    }
+
+    /** What a client needs to find a running server: its address, this process and the token file. */
+    public static String discovery(String url, Path tokenFile, String schema) throws java.io.IOException {
+        ObjectNode discovery = ApiJson.object().put("url", url).put("pid", ProcessHandle.current().pid())
+                .put("tokenFile", tokenFile.toString()).put("schema", schema);
+        return ApiJson.JSON.writerWithDefaultPrettyPrinter().writeValueAsString(discovery);
+    }
+
     public static void main(String[] args) throws Exception {
         Path workingDirectory = Path.of(".").toAbsolutePath().normalize();
         Path tokenFile = null;
@@ -44,17 +70,8 @@ public final class UcaiHttpApi {
         }
         if (!Files.isDirectory(workingDirectory)) throw new IllegalArgumentException("Working directory does not exist.");
         if (port < 0 || port > 65535) throw new IllegalArgumentException("Port is outside 0..65535.");
-        if (tokenFile == null) tokenFile = workingDirectory.resolve("data_runtime/http-api-token");
-        Files.createDirectories(tokenFile.getParent());
-        if (!Files.exists(tokenFile)) {
-            byte[] bytes = new byte[32];
-            new SecureRandom().nextBytes(bytes);
-            try {
-                Files.writeString(tokenFile, Base64.getUrlEncoder().withoutPadding().encodeToString(bytes) + "\n",
-                        StandardOpenOption.CREATE_NEW);
-            } catch (FileAlreadyExistsException ignored) { /* Another local startup generated it. */ }
-        }
-        String token = Files.readString(tokenFile).trim();
+        if (tokenFile == null) tokenFile = defaultTokenFile(workingDirectory);
+        String token = token(tokenFile);
         UcaiDatabase database = new UcaiDatabase(DatabaseSettings.load(workingDirectory));
         String schema = check ? "ucai_pm_check_" + UUID.randomUUID().toString().replace("-", "") : ProjectStore.SCHEMA;
         ProjectStore projects = new ProjectStore(database, schema);
@@ -78,11 +95,8 @@ public final class UcaiHttpApi {
                     server.start();
                     if (discoveryFile == null) discoveryFile = workingDirectory.resolve(
                             "data_runtime/http-api-" + java.net.URI.create(server.url()).getPort() + ".json");
-                    ObjectNode discovery = ApiJson.object().put("url", server.url()).put("pid", ProcessHandle.current().pid())
-                            .put("tokenFile", tokenFile.toString()).put("schema", schema);
                     Files.createDirectories(discoveryFile.getParent());
-                    Files.writeString(discoveryFile, ApiJson.JSON.writerWithDefaultPrettyPrinter().writeValueAsString(discovery),
-                            StandardOpenOption.CREATE_NEW);
+                    Files.writeString(discoveryFile, discovery(server.url(), tokenFile, schema), StandardOpenOption.CREATE_NEW);
                     published = discoveryFile;
                     System.out.println("UCAI HTTP ready: " + server.url());
                     System.out.println("Discovery: " + discoveryFile);
