@@ -38,7 +38,11 @@ public final class SessionRawMessages implements TranscriptView.IncrementalSourc
             }
             case CLAUDE -> {
                 for (ClaudeStore.Event event : new ClaudeStore(projects).events(sessionId, cursor, 200)) {
-                    updates.add(project(event.sequence(), event.time(), event.direction(), event.payload()));
+                    // The messages exchanged with Claude. UCAI's own notes (launch, submission, model
+                    // settings, and older journals' pipe text and write receipts) stay in the journal
+                    // for the transcript, but are not messages.
+                    if (!"local".equals(event.direction()))
+                        updates.add(project(event.sequence(), event.time(), event.direction(), event.payload()));
                     next = event.sequence();
                 }
             }
@@ -53,6 +57,7 @@ public final class SessionRawMessages implements TranscriptView.IncrementalSourc
     }
 
     @Override public String emptyNote() {
+        if (type == AgentType.CLAUDE) return "No messages yet. Each message sent to or received from Claude Code appears here once.";
         return "No session activity recorded yet. Process launches, arguments, raw stdin/stdout, stderr and local events appear here when the agent starts.";
     }
 

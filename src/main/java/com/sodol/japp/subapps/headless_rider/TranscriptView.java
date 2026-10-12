@@ -136,10 +136,12 @@ public class TranscriptView extends Composite {
     private final Label statusLabel;
     private final Label rawProgress;
     private final Set<String> renderedRawItems = new HashSet<>();
+    /** Rendered raw items by the stored event they show, so a locate can land on the next one. */
+    private final java.util.TreeMap<Long, String> renderedRawEvents = new java.util.TreeMap<>();
     /** Displayed item to the stored event it came from, for "Locate in raw". */
     private final Map<String, Long> sequences = new HashMap<>();
     private Consumer<Long> locateHandler;
-    private String pendingLocate;  // raw item awaited while the journal is still being read
+    private long pendingLocate;  // event awaited while the journal is still being read; 0 when none
 
     private Supplier<List<Path>> trackedFiles = List::of;
     private List<Path> linkedPaths;
@@ -307,6 +309,7 @@ public class TranscriptView extends Composite {
         backlogItems = 0;
         backlogStarted = System.nanoTime();
         renderedRawItems.clear();
+        renderedRawEvents.clear();
         sequences.clear(); // a rebuild re-projects every item; pendingLocate survives for the retry
         if (rawProgress != null) rawProgress.setText("0 events loaded");
         generation++;
@@ -537,13 +540,13 @@ public class TranscriptView extends Composite {
                         return;
                     }
                     if (rawProgress != null && next > start) {
-                        for (int i = start; i < next; i++) renderedRawItems.add(updates.get(i).id());
+                        for (int i = start; i < next; i++) {
+                            renderedRawItems.add(updates.get(i).id());
+                            renderedRawEvents.put(updates.get(i).sequence(), updates.get(i).id());
+                        }
                         rawProgress.setText(renderedRawItems.size() + " events loaded");
                         rawProgress.getParent().layout();
-                        if (pendingLocate != null && renderedRawItems.contains(pendingLocate)) {
-                            revealItem(pendingLocate);
-                            pendingLocate = null;
-                        }
+                        if (pendingLocate > 0 && revealFrom(pendingLocate)) pendingLocate = 0;
                     }
                     if (last) {
                         offset = cursor;
@@ -661,10 +664,21 @@ public class TranscriptView extends Composite {
      */
     public void locate(long sequence) {
         if (isDisposed() || !raw || sequence <= 0) return;
-        String id = "raw:" + sequence;
-        if (renderedRawItems.contains(id)) { revealItem(id); return; }
-        pendingLocate = id;
+        if (revealFrom(sequence)) return;
+        pendingLocate = sequence;
         consumeNewLines();
+    }
+
+    /**
+     * Reveals the first rendered event at or after the sequence. A raw view can leave events out
+     * (UCAI's own notes are not messages), so an item projected from one of those lands on the
+     * message that follows it. Events render in order, so a later one means the target is not coming.
+     */
+    private boolean revealFrom(long sequence) {
+        java.util.Map.Entry<Long, String> next = renderedRawEvents.ceilingEntry(sequence);
+        if (next == null) return false;
+        revealItem(next.getValue());
+        return true;
     }
 
     private void revealItem(String id) {

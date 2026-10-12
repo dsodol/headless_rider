@@ -79,14 +79,14 @@ public final class ClaudeConfig extends SessionConfig {
         validate();
         ClaudeCodeOptions options = new ClaudeCodeOptions();
         nativeOptions.apply(options);
+        // No partial messages: a reply arrives as one assistant message, instead of a journalled
+        // event per token that buries the saved conversation. No replayed user messages and no
+        // transcript mirror either: both resend messages already exchanged, saving each one twice.
         options.directory(directory).model(model).effort(effort)
                 .permissionMode(permissionMode.isEmpty() ? null : permissionMode)
                 .tools(tools).allowedTools(effectiveAllowedTools()).disallowedTools(effectiveDisallowedTools())
                 .settingSources(settingSources).settings(settings).strictMcpConfig(strictMcpConfig).flag("debug", debug)
-                .additionalDirectories(additionalDirectories.stream().map(Path::of).toList())
-                // No partial messages: a reply arrives as one assistant message, instead of a
-                // journalled event per token that buries the saved conversation.
-                .replayUserMessages(true).mirrorTranscript(true);
+                .additionalDirectories(additionalDirectories.stream().map(Path::of).toList());
         // An empty config is intentional: strict mode with MCP off must not inherit other servers.
         options.mcpServers(mcpServers == null ? new com.fasterxml.jackson.databind.ObjectMapper().createObjectNode() : mcpServers);
         if ("replace".equals(systemPromptMode) && !systemPrompt.isEmpty()) options.systemPrompt(systemPrompt);

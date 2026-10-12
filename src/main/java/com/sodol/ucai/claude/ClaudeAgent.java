@@ -38,6 +38,7 @@ import java.util.function.Consumer;
 /** PostgreSQL-backed Claude driver shared by the UI and HTTP API. Never replays input. */
 public final class ClaudeAgent implements SessionAgent {
     private static final Logger log = LoggerFactory.getLogger(MethodHandles.lookup().lookupClass());
+    private static final com.fasterxml.jackson.databind.ObjectMapper JSON = new com.fasterxml.jackson.databind.ObjectMapper();
     private final ClaudeStore store;
     private final UUID sessionId;
     private final Listener listener;
@@ -160,7 +161,7 @@ public final class ClaudeAgent implements SessionAgent {
             options.permissionHandler(this::request).elicitationHandler(this::request);
             listener.status(data.resumeRequired() ? "Resuming Claude Code…" : "Starting Claude Code…", true);
             client = new ClaudeCodeClient(options, new ClaudeCodeClient.Listener() {
-                @Override public void onTrace(JsonNode observation) { record("local", event("ucai/raw", observation)); }
+                @Override public void onTrace(JsonNode observation) { trace(observation); }
                 @Override public void onEvent(JsonNode event) throws Exception { incoming(event); }
                 @Override public void onStderr(String line) { log.debug("Claude session {} stderr: {}", sessionId, line); }
                 @Override public void onClosed(Throwable error) {
@@ -206,8 +207,6 @@ public final class ClaudeAgent implements SessionAgent {
                     store.state(sessionId, "running");
                     turns.add(submissionId);
                     attempted = true;
-                    record("out", input);
-                    flushRecords();
                     checkInterrupted();
                     awaitNative(client.send(input), 30000);
                     store.saveDraft(sessionId, emptyDraft());
@@ -270,7 +269,7 @@ public final class ClaudeAgent implements SessionAgent {
     }
 
     private void incoming(JsonNode value) throws Exception {
-        record("in", value);
+        // trace() journalled the message as it was read; it is durable before anything acts on it.
         flushRecords();
         boolean root = !value.hasNonNull("parent_tool_use_id");
         String type = value.path("type").asText();
@@ -300,9 +299,7 @@ public final class ClaudeAgent implements SessionAgent {
     }
 
     private CompletableFuture<JsonNode> request(final ClaudeCodeClient.Request request) throws Exception {
-        ObjectNode nativeRequest = obj().put("type", "control_request").put("request_id", request.id());
-        nativeRequest.set("request", request.payload());
-        record("in", nativeRequest);
+        // trace() journalled the request as it was read; it is durable before it is shown.
         flushRecords();
         requests.put(request.id(), request);
         request.cancellation().thenRun(new Runnable() {
@@ -327,10 +324,7 @@ public final class ClaudeAgent implements SessionAgent {
                 if ("can_use_tool".equals(request.payload().path("subtype").asText())
                         && !List.of("allow", "deny").contains(response.path("behavior").asText()))
                     throw new IllegalArgumentException("Permission response must allow or deny.");
-                ObjectNode envelope = obj().put("type", "control_response");
-                envelope.putObject("response").put("subtype", "success").put("request_id", id.asText()).set("response", response);
-                record("out", envelope);
-                flushRecords();
+                // The answer is journalled by trace() as it is written to Claude.
                 if (!request.respond(response)) throw new IllegalStateException("Claude cancelled the request before the answer was sent.");
                 requests.remove(id.asText(), request);
                 listener.resolved(id);
@@ -527,6 +521,27 @@ public final class ClaudeAgent implements SessionAgent {
     private void clearRequests() {
         for (String id : requests.keySet()) listener.resolved(obj().textNode(id));
         requests.clear();
+    }
+    /**
+     * Each message written to or read from Claude is journalled once, as itself: "out" or "in".
+     * Neither the pipe text it was parsed from nor the receipt that a write was flushed is kept
+     * beside it; a failed write still reports stdin_failed. What is not a message stays a
+     * ucai/raw note: launch, exit, stderr, failures and any frame that is not a JSON message.
+     */
+    private void trace(JsonNode observation) {
+        String kind = observation.path("kind").asText();
+        if ("stdin_written".equals(kind)) return;
+        JsonNode message = "stdin".equals(kind) || "stdout".equals(kind) ? pipeMessage(observation) : null;
+        if (message == null) record("local", event("ucai/raw", observation));
+        else record("stdin".equals(kind) ? "out" : "in", message);
+    }
+    /** The JSON message a pipe observation carries, or null for a partial, blank or non-message frame. */
+    private static JsonNode pipeMessage(JsonNode observation) {
+        if (observation.path("partial").asBoolean() || !observation.path("text").isTextual()) return null;
+        try {
+            JsonNode value = JSON.readTree(observation.path("text").asText());
+            return value instanceof ObjectNode && value.path("type").isTextual() ? value : null;
+        } catch (Exception notJson) { return null; }
     }
     private void record(String direction, JsonNode payload) {
         journal.add(new ClaudeStore.Write(direction, payload.deepCopy()));
