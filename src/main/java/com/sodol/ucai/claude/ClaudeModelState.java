@@ -28,15 +28,14 @@ final class ClaudeModelState {
         if ("ucai/modelSettings".equals(method)) {
             channels.put("root", ModelState.requested(params.path("model").asText(), params.path("effort").asText()));
         } else if ("ucai/raw".equals(method) && "launch".equals(params.path("kind").asText())) {
-            // Older journals already contain exact launch arguments.
-            String model = "", effort = "";
+            // Older journals carry no ucai/modelSettings note, so the launch arguments are the only
+            // record of what was asked for. A note without them says nothing and must not clear the
+            // settings note that current journals write immediately before this one.
             JsonNode arguments = params.path("arguments");
-            for (int index = 0; index + 1 < arguments.size(); index++) {
-                if ("--model".equals(arguments.path(index).asText())) model = arguments.path(++index).asText();
-                else if ("--effort".equals(arguments.path(index).asText())) effort = arguments.path(++index).asText();
+            if (arguments.isArray() && !arguments.isEmpty()) {
+                channels.clear();
+                channels.put("root", ModelState.requested(argument(arguments, "--model"), argument(arguments, "--effort")));
             }
-            channels.clear();
-            channels.put("root", ModelState.requested(model, effort));
         } else if ("in".equals(direction) && "system".equals(envelope.path("type").asText())
                 && "init".equals(envelope.path("subtype").asText())) {
             channels.put(channel(envelope), current(envelope).model(envelope.path("model"), false));
@@ -54,4 +53,14 @@ final class ClaudeModelState {
     }
 
     ModelState message(String id) { return messages.getOrDefault(id, ModelState.UNKNOWN); }
+
+    /** A launch flag's value. ClaudeCodeOptions writes --name=value; older journals hold two tokens. */
+    private static String argument(JsonNode arguments, String name) {
+        for (int index = 0; index < arguments.size(); index++) {
+            String argument = arguments.path(index).asText();
+            if (argument.startsWith(name + "=")) return argument.substring(name.length() + 1);
+            if (argument.equals(name) && index + 1 < arguments.size()) return arguments.path(index + 1).asText();
+        }
+        return "";
+    }
 }

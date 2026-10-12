@@ -28,9 +28,11 @@ public record ModelState(String model, String effort, boolean modelRequested, bo
     public String footer() { return footer(java.util.Map.of()); }
 
     /**
-     * "default" only records that no effort was pinned, which says nothing about how the model
-     * actually ran. When the model catalogue advertises the level it falls back to, name that
-     * instead; an unknown model keeps the bare word rather than inventing a level.
+     * The effort is named plainly, as the level the message ran at: how that level was arrived at
+     * is provenance the reader cannot act on. "default" only records that no effort was pinned,
+     * which says nothing about how the model actually ran, so when the model catalogue advertises
+     * the level it falls back to, that level is named instead; an unknown model keeps the bare
+     * word rather than inventing a level.
      *
      * @param modelDefaults model id to its advertised default effort, from model/list
      */
@@ -38,10 +40,9 @@ public record ModelState(String model, String effort, boolean modelRequested, bo
         String shown = effort;
         if ("default".equals(effort)) {
             String resolved = modelDefaults.get(model);
-            if (resolved != null && !resolved.isBlank()) shown = resolved + " (model default)";
+            if (resolved != null && !resolved.isBlank()) shown = resolved;
         }
-        return " | model " + model + (modelRequested ? " (requested)" : "")
-                + " | effort " + shown + (effortRequested ? " (requested)" : "");
+        return " | model " + model + (modelRequested ? " (requested)" : "") + " | effort " + shown;
     }
 
     private static String defaultValue(String value) {
