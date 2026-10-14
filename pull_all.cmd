@@ -32,7 +32,7 @@ endlocal & exit /b %RC%
 
 rem --- stage 2: the actual work ------------------------------------------------
 :main
-set "PROJECTS=headless_rider japp elog elog_ide ucai elog_v2"
+set "PROJECTS=headless_rider japp elog elog_ide ucai elog_v2 ds_imgen"
 
 set "PULL_ARGS="
 set "DO_PAUSE="
