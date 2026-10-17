@@ -206,7 +206,7 @@ public class CodexUiSubapp extends Subapp implements DS_SingleRowCfg, McpSession
         List<McpSessionProvider.Session> sessions = new ArrayList<>();
         for (var entry : openFrames.entrySet()) {
             if (!entry.getValue().isDisposed()) sessions.add(new McpSessionProvider.Session(
-                    "codex_ui:" + entry.getKey(), "Codex: " + entry.getValue().getTitle()));
+                    "codex_ui:" + entry.getKey(), "Codex: " + entry.getValue().getTitle(), entry.getValue()));
         }
         return sessions;
     }

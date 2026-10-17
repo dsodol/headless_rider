@@ -817,11 +817,11 @@ public class HeadlessRiderSubapp extends Subapp implements DS_SingleRowCfg, Sess
         List<McpSessionProvider.Session> sessions = new ArrayList<>();
         for (var entry : openFrames.entrySet()) {
             if (!entry.getValue().isDisposed()) sessions.add(new McpSessionProvider.Session(
-                    "headless_rider:" + entry.getKey(), "HR: " + entry.getValue().getTitle()));
+                    "headless_rider:" + entry.getKey(), "HR: " + entry.getValue().getTitle(), entry.getValue()));
         }
         for (var entry : openCcFrames.entrySet()) {
             if (!entry.getValue().isDisposed()) sessions.add(new McpSessionProvider.Session(
-                    "headless_rider:" + entry.getKey(), "Claude Code: " + entry.getValue().getTitle()));
+                    "headless_rider:" + entry.getKey(), "Claude Code: " + entry.getValue().getTitle(), entry.getValue()));
         }
         return sessions;
     }

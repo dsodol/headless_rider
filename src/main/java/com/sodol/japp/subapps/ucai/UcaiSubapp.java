@@ -260,7 +260,7 @@ public class UcaiSubapp extends Subapp implements DS_SingleRowCfg, com.sodol.jap
         List<com.sodol.japp.core.McpSessionProvider.Session> result = new ArrayList<>();
         for (SessionChatFrame frame : sessionFrames.values()) {
             if (!frame.isDisposed() && frame.providesMcp())
-                result.add(new com.sodol.japp.core.McpSessionProvider.Session("ucai:" + frame.id(), frame.getTitle()));
+                result.add(new com.sodol.japp.core.McpSessionProvider.Session("ucai:" + frame.id(), frame.getTitle(), frame));
         }
         return result;
     }
