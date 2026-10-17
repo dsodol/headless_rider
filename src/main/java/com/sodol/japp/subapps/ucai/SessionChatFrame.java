@@ -969,7 +969,8 @@ public final class SessionChatFrame extends ContentFrame implements DS_SingleRow
                 + "\nStrict MCP configuration: " + claude.strictMcpConfig
                 + "\nClaude channel: " + claude.usesChannel(subapp.claudeChannelServer())
                 + "\nNative debug logging: " + claude.debug
-                + "\nNative additional directories: " + String.join(", ", claude.additionalDirectories);
+                + "\nNative additional directories: " + String.join(", ", claude.additionalDirectories)
+                + "\nNative Read for images: " + claude.nativeReadSummary();
     }
 
     @Override public boolean acceptsSnippets() { return writable && input != null; }

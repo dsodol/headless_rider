@@ -46,6 +46,8 @@ public final class SessionSettingsDialog implements DS_SingleRowCfg {
     private Composite nativeOptions, toolsTab;
     private Combo builtinMode, webSearch;
     private BuiltinToolsSelector builtinSelector;
+    private Button nativeReadImages, addReadDirectory;
+    private Text nativeReadPatterns;
     private Button disableShellTools, mcpDesktopTools, autoApproveMcpTools;
     private Button strictMcpConfig, debug, channelEnabled, autoApproveSelectedTools;
     private Combo promptMode, homeMode;
@@ -499,6 +501,10 @@ public final class SessionSettingsDialog implements DS_SingleRowCfg {
                 case 1 -> builtinSelector.getSelected();
                 default -> new ArrayList<>();
             };
+            config.nativeReadImages = nativeReadImages.getSelection();
+            config.nativeReadPatterns = new ArrayList<>();
+            for (String line : nativeReadPatterns.getText().split("\\R"))
+                if (!line.isBlank() && !config.nativeReadPatterns.contains(line.trim())) config.nativeReadPatterns.add(line.trim());
         }
         result.systemPromptMode = choice(promptMode);
         if (type == AgentType.QWEN) {
@@ -615,6 +621,16 @@ public final class SessionSettingsDialog implements DS_SingleRowCfg {
                 @Override public void handleEvent(Event event) { updateBuiltinSelection(); }
             });
             hint(toolsTab, "Unchecked tools are omitted in Selected tools mode. An empty selection stays empty when saved or reopened.");
+            nativeReadImages = check(toolsTab, "Allow native Read for images (PNG, JPEG, GIF, WebP)", claude.nativeReadImages);
+            nativeReadPatterns = text(toolsTab, "Image patterns\n(one absolute glob per line)", String.join("\n", claude.nativeReadPatterns), true);
+            addReadDirectory = button(toolsTab, "Add directory...", this::addReadDirectory);
+            hint(toolsTab, "When checked, Claude's own Read tool is added and allowed only for files matching these patterns, so Claude sees them as images. "
+                    + "Other native reads are refused and routed to the MCP read_file tool. ** matches across directories; {png,jpg} lists alternatives.");
+            hint(toolsTab, "If Read is already available (CLI defaults, or checked above), it stays unrestricted and the patterns are not applied.");
+            nativeReadImages.addListener(SWT.Selection, new Listener() {
+                @Override public void handleEvent(Event event) { updateNativeRead(); }
+            });
+            updateNativeRead();
         } else if (config instanceof QwenConfig) {
             disableShellTools.setEnabled(false);
             hint(toolsTab, "Qwen has no built-in tools. UCAI runs the tools selected on the MCP tab itself; Qwen only requests them.");
@@ -635,6 +651,20 @@ public final class SessionSettingsDialog implements DS_SingleRowCfg {
     private void updateBuiltinSelection() {
         boolean selected = builtinMode.getSelectionIndex() == 1;
         for (Control control : builtinSelector.getChildren()) control.setEnabled(selected);
+    }
+
+    private void updateNativeRead() {
+        boolean enabled = nativeReadImages.getSelection();
+        nativeReadPatterns.setEnabled(enabled);
+        addReadDirectory.setEnabled(enabled);
+    }
+
+    private void addReadDirectory() {
+        DirectoryDialog dialog = new DirectoryDialog(shell);
+        String path = dialog.open();
+        if (path == null) return;
+        String pattern = com.sodol.ucai.claude.NativeReadGate.patternFor(java.nio.file.Path.of(path));
+        nativeReadPatterns.append((nativeReadPatterns.getText().isBlank() ? "" : "\n") + pattern);
     }
 
     private void switchAgent(AgentType selected) {

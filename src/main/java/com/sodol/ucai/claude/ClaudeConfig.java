@@ -25,6 +25,9 @@ public final class ClaudeConfig extends SessionConfig {
     public List<String> additionalDirectories = new ArrayList<>();
     public ObjectNode mcpServers;
     public ClaudeNativeOptions nativeOptions = new ClaudeNativeOptions();
+    /** Adds Claude's Read tool for the image files in nativeReadPatterns, gated by {@link NativeReadGate}. */
+    public boolean nativeReadImages;
+    public List<String> nativeReadPatterns = new ArrayList<>();
 
     public static ClaudeConfig from(ProjectCatalog catalog, UUID project) {
         ClaudeConfig config = new ClaudeConfig();
@@ -52,17 +55,49 @@ public final class ClaudeConfig extends SessionConfig {
                 throw new IllegalArgumentException("Native additional directories must be absolute paths.");
         if (mcpServers != null && (mcpServers.has("ucai") || mcpServers.has("hr-channel")))
             throw new IllegalArgumentException("ucai and hr-channel are managed by UCAI; use the MCP controls.");
+        if (nativeReadPatterns == null) throw new IllegalArgumentException("Image patterns use an empty list, not null.");
+        for (String pattern : nativeReadPatterns) NativeReadGate.validate(pattern);
+        if (nativeReadImages && nativeReadPatterns.isEmpty())
+            throw new IllegalArgumentException("Native Read for images needs at least one image pattern.");
         nativeOptions.validate();
+    }
+
+    /**
+     * Read is added and gated only when the session asked for images and Read is otherwise absent:
+     * with CLI defaults or Read selected, Read is already available and stays unrestricted.
+     */
+    public boolean gatesNativeRead() { return nativeReadImages && tools != null && !tools.contains("Read"); }
+
+    /** The --tools list: the selection, plus Read when the image gate adds it. */
+    public List<String> effectiveTools() {
+        if (!gatesNativeRead()) return tools;
+        List<String> result = new ArrayList<>(tools);
+        result.add("Read");
+        return result;
+    }
+
+    /** One line for the session properties. */
+    public String nativeReadSummary() {
+        if (!nativeReadImages) return "Off";
+        if (!gatesNativeRead()) return "On, not applied: Read is already available unrestricted";
+        return "On: " + String.join(", ", nativeReadPatterns);
     }
 
     /** The hr-channel server runs only when UCAI Options allow it and this session has MCP and its channel on. */
     public boolean usesChannel(boolean channelServer) { return channelServer && mcpEnabled && channelEnabled; }
 
     private List<String> effectiveDisallowedTools() {
-        if (!disableShellTools) return disallowedTools;
+        if (!disableShellTools) {
+            if (!gatesNativeRead() || disallowedTools == null || !disallowedTools.contains("Read")) return disallowedTools;
+            List<String> blocked = new ArrayList<>(disallowedTools);
+            blocked.remove("Read");
+            return blocked;
+        }
         List<String> blocked = new ArrayList<>(disallowedTools == null ? List.of() : disallowedTools);
         for (String tool : List.of("Bash", "BashOutput", "KillShell"))
             if (!blocked.contains(tool)) blocked.add(tool);
+        // A bare Read in the explicit list would remove the tool the image gate just added.
+        if (gatesNativeRead()) blocked.remove("Read");
         return blocked;
     }
 
@@ -84,7 +119,7 @@ public final class ClaudeConfig extends SessionConfig {
         // transcript mirror either: both resend messages already exchanged, saving each one twice.
         options.directory(directory).model(model).effort(effort)
                 .permissionMode(permissionMode.isEmpty() ? null : permissionMode)
-                .tools(tools).allowedTools(effectiveAllowedTools()).disallowedTools(effectiveDisallowedTools())
+                .tools(effectiveTools()).allowedTools(effectiveAllowedTools()).disallowedTools(effectiveDisallowedTools())
                 .settingSources(settingSources).settings(settings).strictMcpConfig(strictMcpConfig).flag("debug", debug)
                 .additionalDirectories(additionalDirectories.stream().map(Path::of).toList());
         // An empty config is intentional: strict mode with MCP off must not inherit other servers.
@@ -92,6 +127,12 @@ public final class ClaudeConfig extends SessionConfig {
         if ("replace".equals(systemPromptMode) && !systemPrompt.isEmpty()) options.systemPrompt(systemPrompt);
         String appended = "append".equals(systemPromptMode) ? systemPrompt : "";
         if (!instructions.isEmpty()) appended += (appended.isEmpty() ? "" : "\n\n") + instructions;
+        if (gatesNativeRead()) {
+            // The hook decides each native Read in process; Claude is told the rule so it does not probe.
+            NativeReadGate gate = new NativeReadGate(directory, nativeReadPatterns);
+            options.hook("PreToolUse", "Read", java.time.Duration.ofSeconds(15), gate.handler());
+            appended += (appended.isEmpty() ? "" : "\n\n") + gate.instruction();
+        }
         if (!appended.isEmpty()) options.appendSystemPrompt(appended);
         return options;
     }
