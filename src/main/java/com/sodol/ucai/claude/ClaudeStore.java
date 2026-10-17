@@ -226,6 +226,44 @@ public final class ClaudeStore {
         }
     }
 
+    /**
+     * The payload as jsonb accepts it: PostgreSQL stores no U+0000 inside a jsonb string, and a tool
+     * result that read a binary file as text carries them, so each one becomes U+FFFD. The payload is
+     * returned unchanged when it holds none, which is every ordinary event.
+     */
+    static JsonNode storable(JsonNode payload) {
+        if (payload == null || !containsNul(payload)) return payload;
+        return withoutNul(payload.deepCopy());
+    }
+    private static boolean containsNul(JsonNode node) {
+        if (node.isTextual()) return node.textValue().indexOf('\0') >= 0;
+        if (node.isObject()) {
+            for (var field = node.fields(); field.hasNext(); ) {
+                var entry = field.next();
+                if (entry.getKey().indexOf('\0') >= 0 || containsNul(entry.getValue())) return true;
+            }
+        } else if (node.isArray()) {
+            for (JsonNode item : node) if (containsNul(item)) return true;
+        }
+        return false;
+    }
+    private static JsonNode withoutNul(JsonNode node) {
+        if (node.isTextual()) return node.textValue().indexOf('\0') < 0 ? node
+                : com.fasterxml.jackson.databind.node.TextNode.valueOf(node.textValue().replace('\0', '\uFFFD'));
+        if (node instanceof ObjectNode object) {
+            ObjectNode result = JSON.createObjectNode();
+            for (var field = object.fields(); field.hasNext(); ) {
+                var entry = field.next();
+                result.set(entry.getKey().replace('\0', '\uFFFD'), withoutNul(entry.getValue()));
+            }
+            return result;
+        }
+        if (node instanceof com.fasterxml.jackson.databind.node.ArrayNode array) {
+            for (int index = 0; index < array.size(); index++) array.set(index, withoutNul(array.get(index)));
+        }
+        return node;
+    }
+
     /** Serial event numbers are allocated under the session row lock in the same transaction as the insert. */
     public long append(UUID id, String direction, JsonNode payload) throws Exception {
         return appendBatch(id, List.of(new Write(direction, payload)));
@@ -257,7 +295,7 @@ public final class ClaudeStore {
                         statement.setObject(1, id);
                         statement.setLong(2, next++);
                         statement.setString(3, event.direction());
-                        statement.setString(4, event.payload().toString());
+                        statement.setString(4, storable(event.payload()).toString());
                         statement.addBatch();
                     }
                     statement.executeBatch();
