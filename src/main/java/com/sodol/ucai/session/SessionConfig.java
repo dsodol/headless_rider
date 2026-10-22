@@ -48,6 +48,7 @@ public class SessionConfig {
             case CODEX -> defaults.codex;
             case CODEX_TERMINAL -> defaults.codexTerminal;
             case CLAUDE -> defaults.claude;
+            case ANTHROPIC -> defaults.anthropic;
             case QWEN -> defaults.qwen;
         };
         if (overrides != null) {

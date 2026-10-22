@@ -38,18 +38,18 @@ public final class AgentHomes implements DS_Cfg {
 
     /** null session override inherits application options; empty explicitly inherits the native environment. */
     public Path configured(AgentType type, String sessionHome) {
-        if (type == AgentType.QWEN) return null;
+        if (type.isApi()) return null;
         if (sessionHome != null) return sessionHome.isBlank() ? null : absolute(Path.of(sessionHome));
         // Both Codex agents drive the same CLI, so they share one CODEX_HOME.
         boolean enabled = switch (type) {
             case CLAUDE -> useClaudeDataDir;
             case CODEX, CODEX_TERMINAL -> useCodexHome;
-            case QWEN -> false;
+            case QWEN, ANTHROPIC -> false;
         };
         Path directory = switch (type) {
             case CLAUDE -> claudeDataDir;
             case CODEX, CODEX_TERMINAL -> codexHomeDir;
-            case QWEN -> null;
+            case QWEN, ANTHROPIC -> null;
         };
         if (!enabled) return null;
         if (directory == null || directory.toString().isBlank())
@@ -66,12 +66,12 @@ public final class AgentHomes implements DS_Cfg {
         return switch (type) {
             case CLAUDE -> "CLAUDE_CONFIG_DIR";
             case CODEX, CODEX_TERMINAL -> "CODEX_HOME";
-            case QWEN -> throw new IllegalArgumentException("Qwen API sessions have no native agent home.");
+            case QWEN, ANTHROPIC -> throw new IllegalArgumentException(type.label + " sessions have no native agent home.");
         };
     }
 
     public Path effective(AgentType type, String sessionHome) {
-        if (type == AgentType.QWEN) throw new IllegalArgumentException("Not used: Qwen API sessions keep their history in UCAI.");
+        if (type.isApi()) throw new IllegalArgumentException("Not used: " + type.label + " sessions keep their history in UCAI.");
         Path directory = configured(type, sessionHome);
         if (directory != null) return directory;
         String inherited = System.getenv(variable(type));
@@ -81,7 +81,7 @@ public final class AgentHomes implements DS_Cfg {
 
     /** Called only when starting a native process, never while viewing stored history. */
     public Map<String, String> environment(AgentType type, String sessionHome) throws IOException {
-        if (type == AgentType.QWEN) return Map.of();
+        if (type.isApi()) return Map.of();
         Path directory = configured(type, sessionHome);
         if (directory == null) return Map.of();
         Files.createDirectories(directory);

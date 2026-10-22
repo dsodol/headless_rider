@@ -44,6 +44,13 @@ public final class SessionRawMessages implements TranscriptView.IncrementalSourc
                     next = event.sequence();
                 }
             }
+            case ANTHROPIC -> {
+                for (com.sodol.ucai.anthropic.AnthropicStore.Event event
+                        : new com.sodol.ucai.anthropic.AnthropicStore(projects).events(sessionId, cursor, 200)) {
+                    updates.add(project(event.sequence(), event.time(), event.direction(), event.payload()));
+                    next = event.sequence();
+                }
+            }
             case QWEN -> {
                 for (QwenStore.Event event : new QwenStore(projects).events(sessionId, cursor, 200)) {
                     updates.add(project(event.sequence(), event.time(), event.direction(), event.payload()));
@@ -68,6 +75,7 @@ public final class SessionRawMessages implements TranscriptView.IncrementalSourc
 
     @Override public String emptyNote() {
         if (type == AgentType.CLAUDE) return "No messages yet. Each message sent to or received from Claude Code appears here once, beside the launch, stderr and exit of the process itself.";
+        if (type.isApi()) return "No session activity recorded yet. Each request, every streamed event and the saved messages, tool calls and results appear here when a message is sent.";
         return "No session activity recorded yet. Process launches, arguments, raw stdin/stdout, stderr and local events appear here when the agent starts.";
     }
 

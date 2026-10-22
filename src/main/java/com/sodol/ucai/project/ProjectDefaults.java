@@ -23,6 +23,8 @@ public final class ProjectDefaults {
     /** Separate from codex: the terminal agent has its own configuration shape. */
     public com.fasterxml.jackson.databind.node.ObjectNode codexTerminal;
     public com.fasterxml.jackson.databind.node.ObjectNode claude;
+    /** The Anthropic Messages API agent, separate from claude: the Claude Code agent has its own shape. */
+    public com.fasterxml.jackson.databind.node.ObjectNode anthropic;
     public com.fasterxml.jackson.databind.node.ObjectNode qwen;
 
     public ProjectDefaults copy() {
@@ -39,6 +41,7 @@ public final class ProjectDefaults {
         result.codex = codex == null ? null : codex.deepCopy();
         result.codexTerminal = codexTerminal == null ? null : codexTerminal.deepCopy();
         result.claude = claude == null ? null : claude.deepCopy();
+        result.anthropic = anthropic == null ? null : anthropic.deepCopy();
         result.qwen = qwen == null ? null : qwen.deepCopy();
         return result;
     }
@@ -55,6 +58,7 @@ public final class ProjectDefaults {
         result.codex = com.fasterxml.jackson.databind.node.JsonNodeFactory.instance.objectNode();
         result.codexTerminal = com.fasterxml.jackson.databind.node.JsonNodeFactory.instance.objectNode();
         result.claude = com.fasterxml.jackson.databind.node.JsonNodeFactory.instance.objectNode();
+        result.anthropic = com.fasterxml.jackson.databind.node.JsonNodeFactory.instance.objectNode();
         result.qwen = com.fasterxml.jackson.databind.node.JsonNodeFactory.instance.objectNode();
         return result;
     }
@@ -76,6 +80,7 @@ public final class ProjectDefaults {
         if (local.codex != null) codex = local.codex.deepCopy();
         if (local.codexTerminal != null) codexTerminal = local.codexTerminal.deepCopy();
         if (local.claude != null) claude = local.claude.deepCopy();
+        if (local.anthropic != null) anthropic = local.anthropic.deepCopy();
         if (local.qwen != null) qwen = local.qwen.deepCopy();
     }
 }

@@ -84,6 +84,7 @@ public final class ProjectStore {
                 com.sodol.ucai.codex.CodexStore.initialize(connection, schema);
                 com.sodol.ucai.codex_terminal.CodexTerminalStore.initialize(connection, schema);
                 com.sodol.ucai.claude.ClaudeStore.initialize(connection, schema);
+                com.sodol.ucai.anthropic.AnthropicStore.initialize(connection, schema);
                 com.sodol.ucai.qwen.QwenStore.initialize(connection, schema);
                 if (migrateSources) migratePromptSources(connection);
                 else read(connection);

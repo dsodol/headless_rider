@@ -79,6 +79,7 @@ public class UcaiSubapp extends Subapp implements DS_SingleRowCfg, com.sodol.jap
     @DS_ORM @DS_No_UI_Gen protected String codexModelCatalogue = "";
     @DS_ORM @DS_No_UI_Gen protected String claudeModelCatalogue = "";
     @DS_ORM @DS_No_UI_Gen protected String qwenModelCatalogue = "";
+    @DS_ORM @DS_No_UI_Gen protected String anthropicModelCatalogue = "";
 
     /** The saved catalogue, or the built-in seed when nothing has been read yet. */
     public java.util.List<com.sodol.ucai.session.AgentModels.Choice> modelCatalogue(AgentType type) {
@@ -86,6 +87,7 @@ public class UcaiSubapp extends Subapp implements DS_SingleRowCfg, com.sodol.jap
         String saved = switch (type) {
             case CODEX, CODEX_TERMINAL -> codexModelCatalogue;
             case CLAUDE -> claudeModelCatalogue;
+            case ANTHROPIC -> anthropicModelCatalogue;
             case QWEN -> qwenModelCatalogue;
         };
         if (saved == null || saved.isBlank()) return com.sodol.ucai.session.AgentModels.fallback(type);
@@ -102,6 +104,7 @@ public class UcaiSubapp extends Subapp implements DS_SingleRowCfg, com.sodol.jap
         String saved = switch (type) {
             case CODEX, CODEX_TERMINAL -> codexModelCatalogue;
             case CLAUDE -> claudeModelCatalogue;
+            case ANTHROPIC -> anthropicModelCatalogue;
             case QWEN -> qwenModelCatalogue;
         };
         return saved != null && !saved.isBlank();
@@ -112,6 +115,7 @@ public class UcaiSubapp extends Subapp implements DS_SingleRowCfg, com.sodol.jap
         switch (type) {
             case CODEX, CODEX_TERMINAL -> codexModelCatalogue = json;
             case CLAUDE -> claudeModelCatalogue = json;
+            case ANTHROPIC -> anthropicModelCatalogue = json;
             case QWEN -> qwenModelCatalogue = json;
         }
         saveCfg();
@@ -124,6 +128,14 @@ public class UcaiSubapp extends Subapp implements DS_SingleRowCfg, com.sodol.jap
     public com.sodol.ucai.qwen.QwenSettings qwenSettings() {
         qwen.cloudStorageDirectory = Path.of(app.getCloudStoragePath());
         return qwen;
+    }
+
+    @DS_ORM @DS_Label("Anthropic API (key file: .anthropic_api_key in the cloud storage directory)")
+    protected com.sodol.ucai.anthropic.AnthropicSettings anthropic = new com.sodol.ucai.anthropic.AnthropicSettings();
+
+    public com.sodol.ucai.anthropic.AnthropicSettings anthropicSettings() {
+        anthropic.cloudStorageDirectory = Path.of(app.getCloudStoragePath());
+        return anthropic;
     }
 
     protected ProjectsFrame projectsFrame;
@@ -205,6 +217,7 @@ public class UcaiSubapp extends Subapp implements DS_SingleRowCfg, com.sodol.jap
         final DatabaseSettings settings = getDatabaseSettings();
         final Path workingDirectory = app.getWorkingDirectory();
         final com.sodol.ucai.qwen.QwenSettings qwenSettings = qwenSettings();
+        final com.sodol.ucai.anthropic.AnthropicSettings anthropicSettings = anthropicSettings();
         final Display display = app.getDisplay();
         httpHost.submit(new Runnable() {
             @Override public void run() {
@@ -216,7 +229,7 @@ public class UcaiSubapp extends Subapp implements DS_SingleRowCfg, com.sodol.jap
                     Path tokenFile = com.sodol.ucai.http.UcaiHttpApi.defaultTokenFile(workingDirectory);
                     String token = com.sodol.ucai.http.UcaiHttpApi.token(tokenFile);
                     httpServer = new com.sodol.ucai.http.UcaiHttpServer(store, workingDirectory, 0, token,
-                            null, null, qwenSettings, true);
+                            null, null, qwenSettings, anthropicSettings, true);
                     httpServer.start();
                     // Replaces a file a crashed run left behind; its pid tells a client whether it is current.
                     java.nio.file.Files.writeString(httpDiscoveryFile(),
@@ -602,6 +615,7 @@ public class UcaiSubapp extends Subapp implements DS_SingleRowCfg, com.sodol.jap
                         null, directory, new java.util.EnumMap<>(Map.of(AgentType.CODEX, CodexConfig.from(defaults, projectId),
                                 AgentType.CODEX_TERMINAL, com.sodol.ucai.codex_terminal.CodexTerminalConfig.from(defaults, projectId),
                                 AgentType.CLAUDE, ClaudeConfig.from(defaults, projectId),
+                                AgentType.ANTHROPIC, com.sodol.ucai.anthropic.AnthropicConfig.from(defaults, projectId),
                                 AgentType.QWEN, com.sodol.ucai.qwen.QwenConfig.from(defaults, projectId))), defaults.promptBodies(projectId, PromptType.SYSTEM), true,
                         new SessionSettingsDialog.SaveAction() {
                             @Override public void save(final SessionSettingsDialog dialog) {
@@ -781,7 +795,7 @@ public class UcaiSubapp extends Subapp implements DS_SingleRowCfg, com.sodol.jap
         if (confirm("Delete Session", "Permanently delete session '" + session.label()
                 + "' from UCAI, including its saved conversation and draft?\n\n"
                 + "Its open chat will close. Native Codex/Claude history and project files will stay on disk.\n"
-                + "Qwen sessions have no native history; their conversation exists only in UCAI.",
+                + "Qwen and Claude API sessions have no native history; their conversation exists only in UCAI.",
                 SWT.YES | SWT.NO) != SWT.YES) return;
         final Runnable remove = new Runnable() {
             @Override public void run() {

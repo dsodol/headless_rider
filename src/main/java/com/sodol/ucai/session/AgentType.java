@@ -1,5 +1,9 @@
 package com.sodol.ucai.session;
 
+import com.sodol.ucai.anthropic.AnthropicAgent;
+import com.sodol.ucai.anthropic.AnthropicConfig;
+import com.sodol.ucai.anthropic.AnthropicSettings;
+import com.sodol.ucai.anthropic.AnthropicStore;
 import com.sodol.ucai.claude.ClaudeAgent;
 import com.sodol.ucai.claude.ClaudeConfig;
 import com.sodol.ucai.claude.ClaudeStore;
@@ -26,6 +30,7 @@ public enum AgentType {
     CODEX("openai", "codex-app-server", "Codex", CodexConfig.class),
     CODEX_TERMINAL("openai", "codex-terminal", "Codex Terminal", CodexTerminalConfig.class),
     CLAUDE("anthropic", "claude-code", "Claude Code", ClaudeConfig.class),
+    ANTHROPIC("anthropic", "anthropic-api", "Claude API", AnthropicConfig.class),
     QWEN("alibaba", "qwen-api", "Qwen", QwenConfig.class);
 
     public final String ai, id, label;
@@ -34,6 +39,9 @@ public enum AgentType {
     AgentType(String ai, String id, String label, Class<? extends SessionConfig> configClass) {
         this.ai = ai; this.id = id; this.label = label; this.configClass = configClass;
     }
+
+    /** Agents that call a stateless HTTP API: no native process, home or MCP port; UCAI runs their tools in process. */
+    public boolean isApi() { return this == QWEN || this == ANTHROPIC; }
 
     public static AgentType of(Session session) { return of(session.ai(), session.agentType()); }
     public static AgentType of(String ai, String id) {
@@ -51,6 +59,7 @@ public enum AgentType {
         if (config instanceof CodexTerminalConfig) return CODEX_TERMINAL;
         if (config instanceof CodexConfig) return CODEX;
         if (config instanceof ClaudeConfig) return CLAUDE;
+        if (config instanceof AnthropicConfig) return ANTHROPIC;
         if (config instanceof QwenConfig) return QWEN;
         throw new IllegalArgumentException("Unsupported session configuration.");
     }
@@ -59,6 +68,7 @@ public enum AgentType {
             case CODEX -> CodexConfig.from(catalog, project);
             case CODEX_TERMINAL -> CodexTerminalConfig.from(catalog, project);
             case CLAUDE -> ClaudeConfig.from(catalog, project);
+            case ANTHROPIC -> AnthropicConfig.from(catalog, project);
             case QWEN -> QwenConfig.from(catalog, project);
         };
     }
@@ -67,6 +77,7 @@ public enum AgentType {
             case CODEX -> new CodexConfig();
             case CODEX_TERMINAL -> new CodexTerminalConfig();
             case CLAUDE -> new ClaudeConfig();
+            case ANTHROPIC -> new AnthropicConfig();
             case QWEN -> new QwenConfig();
         };
     }
@@ -75,6 +86,7 @@ public enum AgentType {
             case CODEX -> new CodexStore(projects).load(id);
             case CODEX_TERMINAL -> new CodexTerminalStore(projects).load(id);
             case CLAUDE -> new ClaudeStore(projects).load(id);
+            case ANTHROPIC -> new AnthropicStore(projects).load(id);
             case QWEN -> new QwenStore(projects).load(id);
         };
     }
@@ -84,6 +96,7 @@ public enum AgentType {
             case CODEX -> new CodexStore(projects).events(id, after, limit);
             case CODEX_TERMINAL -> new CodexTerminalStore(projects).events(id, after, limit);
             case CLAUDE -> new ClaudeStore(projects).events(id, after, limit);
+            case ANTHROPIC -> new AnthropicStore(projects).events(id, after, limit);
             case QWEN -> new QwenStore(projects).events(id, after, limit);
         };
     }
@@ -95,6 +108,7 @@ public enum AgentType {
             case CODEX_TERMINAL -> new CodexTerminalStore(projects)
                     .create(catalog, project, name, directory, (CodexTerminalConfig) config);
             case CLAUDE -> new ClaudeStore(projects).create(catalog, project, name, directory, (ClaudeConfig) config);
+            case ANTHROPIC -> new AnthropicStore(projects).create(catalog, project, name, directory, (AnthropicConfig) config);
             case QWEN -> new QwenStore(projects).create(catalog, project, name, directory, (QwenConfig) config);
         };
     }
@@ -103,6 +117,7 @@ public enum AgentType {
             case CODEX -> CodexStore.deleteContents(connection, schema, id);
             case CODEX_TERMINAL -> CodexTerminalStore.deleteContents(connection, schema, id);
             case CLAUDE -> ClaudeStore.deleteContents(connection, schema, id);
+            case ANTHROPIC -> AnthropicStore.deleteContents(connection, schema, id);
             case QWEN -> QwenStore.deleteContents(connection, schema, id);
         }
     }
@@ -112,6 +127,7 @@ public enum AgentType {
             case CODEX -> "codex_http_command";
             case CODEX_TERMINAL -> "codex_terminal_http_command";
             case CLAUDE -> "claude_http_command";
+            case ANTHROPIC -> "anthropic_http_command";
             case QWEN -> "qwen_http_command";
         };
     }
@@ -120,6 +136,7 @@ public enum AgentType {
             case CODEX -> "codex_session";
             case CODEX_TERMINAL -> "codex_terminal_session";
             case CLAUDE -> "claude_session";
+            case ANTHROPIC -> "anthropic_session";
             case QWEN -> "qwen_session";
         };
     }
@@ -127,16 +144,18 @@ public enum AgentType {
         return agent(projects, id, listener, command, new AgentHomes());
     }
     public SessionAgent agent(ProjectStore projects, UUID id, SessionAgent.Listener listener, List<String> command, AgentHomes homes) {
-        return agent(projects, id, listener, command, homes, new QwenSettings(), () -> true);
+        return agent(projects, id, listener, command, homes, new QwenSettings(), new AnthropicSettings(), () -> true);
     }
     /** claudeChannelServer: whether Claude sessions may launch the hr-channel server; read on each connection. */
     public SessionAgent agent(ProjectStore projects, UUID id, SessionAgent.Listener listener, List<String> command,
-                              AgentHomes homes, QwenSettings qwen, java.util.function.BooleanSupplier claudeChannelServer) {
+                              AgentHomes homes, QwenSettings qwen, AnthropicSettings anthropic,
+                              java.util.function.BooleanSupplier claudeChannelServer) {
         return switch (this) {
             case CODEX -> new CodexAgent(new CodexStore(projects), id, listener, command, homes);
             case CODEX_TERMINAL -> new com.sodol.ucai.codex_terminal.CodexTerminalAgent(
                     new CodexTerminalStore(projects), id, listener);
             case CLAUDE -> new ClaudeAgent(new ClaudeStore(projects), id, listener, command, homes, claudeChannelServer);
+            case ANTHROPIC -> new AnthropicAgent(new AnthropicStore(projects), id, listener, anthropic);
             case QWEN -> new QwenAgent(new QwenStore(projects), id, listener, qwen);
         };
     }

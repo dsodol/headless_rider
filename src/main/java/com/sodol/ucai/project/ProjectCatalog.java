@@ -85,6 +85,7 @@ public final class ProjectCatalog {
             ProjectDefaults effective = effective(project.id);
             com.sodol.ucai.codex.CodexConfig.from(this, project.id).validate();
             com.sodol.ucai.claude.ClaudeConfig.from(this, project.id).validate();
+            com.sodol.ucai.anthropic.AnthropicConfig.from(this, project.id).validate();
             com.sodol.ucai.qwen.QwenConfig.from(this, project.id).validate();
             for (PromptType type : PromptType.values()) {
                 String name = type.selection(effective);

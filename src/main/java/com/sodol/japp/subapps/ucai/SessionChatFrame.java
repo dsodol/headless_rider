@@ -37,6 +37,9 @@ import com.sodol.ucai.codex_terminal.CodexTerminalStore;
 import com.sodol.ucai.qwen.QwenConfig;
 import com.sodol.ucai.qwen.QwenStore;
 import com.sodol.ucai.qwen.QwenTranscript;
+import com.sodol.ucai.anthropic.AnthropicConfig;
+import com.sodol.ucai.anthropic.AnthropicStore;
+import com.sodol.ucai.anthropic.AnthropicTranscript;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.eclipse.swt.SWT;
@@ -158,7 +161,7 @@ public final class SessionChatFrame extends ContentFrame implements DS_SingleRow
         store = subapp.sessionStore();
         if (type != null) {
             agent = type.agent(store, id(), new AgentListener(), null, subapp.agentHomes(), subapp.qwenSettings(),
-                    subapp::claudeChannelServer);
+                    subapp.anthropicSettings(), subapp::claudeChannelServer);
             log.debug("Session {}: loading {} history", sessionId, type);
             agent.open();
             return;
@@ -203,6 +206,7 @@ public final class SessionChatFrame extends ContentFrame implements DS_SingleRow
             case CODEX_TERMINAL -> new com.sodol.ucai.codex_terminal.CodexTerminalTranscript(
                     new com.sodol.ucai.codex_terminal.CodexTerminalStore(store), id());
             case CLAUDE -> new ClaudeTranscript(new ClaudeStore(store), id());
+            case ANTHROPIC -> new AnthropicTranscript(new AnthropicStore(store), id());
             case QWEN -> new QwenTranscript(new QwenStore(store), id());
         };
         transcript = new TranscriptView(tabs, getApp(), projection, type.label + ":", transcriptShowAll,
@@ -285,6 +289,7 @@ public final class SessionChatFrame extends ContentFrame implements DS_SingleRow
             case CODEX -> "Reasoning effort used from the next send.";
             case CODEX_TERMINAL -> "Reasoning effort applied when the terminal next launches Codex.";
             case CLAUDE -> "Claude effort; reconnects and resumes this conversation to apply it.";
+            case ANTHROPIC -> "Effort sent with the next request.";
             case QWEN -> "Reasoning effort sent with the next request; it replaces the thinking budget.";
         });
         effortCombo.setLayoutData(new GridData(SWT.RIGHT, SWT.CENTER, false, false));
@@ -902,34 +907,36 @@ public final class SessionChatFrame extends ContentFrame implements DS_SingleRow
         updateTabText();
         SessionConfig config = data.config();
         String model = config instanceof QwenConfig qwen ? qwen.effectiveModel()
+                : config instanceof AnthropicConfig anthropic ? anthropic.effectiveModel()
                 : config.model.isBlank() ? type.label + " default" : config.model;
         String permissions = switch (config) {
             case CodexConfig codex -> "Sandbox: " + codex.sandbox + "\nApprovals: " + codex.approvalPolicy;
             case CodexTerminalConfig terminal -> "Sandbox: " + terminal.sandbox + "\nApprovals: " + terminal.approvalPolicy;
             case ClaudeConfig claude -> "Permissions: " + (claude.permissionMode.isBlank() ? "Claude default" : claude.permissionMode);
             case QwenConfig qwen -> "Tool approvals: " + (qwen.autoApproveMcpTools ? "Pre-approved" : "Ask for each tool");
+            case AnthropicConfig anthropic -> "Tool approvals: " + (anthropic.autoApproveMcpTools ? "Pre-approved" : "Ask for each tool");
             default -> throw new IllegalStateException("Unsupported session configuration.");
         };
-        String conversation = type == AgentType.QWEN ? "Saved in UCAI (the Qwen API keeps no conversation)"
+        String conversation = type.isApi() ? "Saved in UCAI (the " + type.label + " keeps no conversation)"
                 : data.nativeId() == null ? "(Not started)" : data.nativeId();
         header.setText(session.label() + "   " + type.label + "   " + session.workingDirectory() + "   " + model);
         header.setToolTipText("Right-click for session commands.");
-        boolean qwen = type == AgentType.QWEN;
+        boolean api = type.isApi();
         if (properties != null) properties.setText("AI: " + session.ai() + "\nAgent: " + session.agentType()
                 + "\nSession: " + session.id() + "\nNative conversation: " + conversation
                 + "\nWorking directory: " + session.workingDirectory() + "\nModel: " + model
-                + (qwen ? "" : "\nReasoning: " + (config.effort.isBlank() ? type.label + " default" : config.effort))
+                + (type == AgentType.QWEN ? "" : "\nReasoning: " + (config.effort.isBlank() ? type.label + " default" : config.effort))
                 + "\n" + permissions
                 + "\n\nProject instructions\n" + config.instructions + "\n\nSystem prompt\n" + config.systemPrompt
                 + "\n\nInitial prompt\n" + config.initialPrompt
                 + "\n\nAdditional MCP directories\n" + String.join("\n", config.mcpDirectories)
-                + (qwen ? "\n" : "\n\nAgent home: " + homeDescription(config))
+                + (api ? "\n" : "\n\nAgent home: " + homeDescription(config))
                 + "\nSystem prompt mode: " + config.systemPromptMode
                 + "\nHR MCP tools: " + (!config.mcpEnabled ? "Off" : config.developmentTools ? "Development tools" : "Read tools")
-                + (qwen ? " (run in process by UCAI)" : "\nMCP port: " + (config.mcpPort == 0 ? "Automatic" : config.mcpPort))
+                + (api ? " (run in process by UCAI)" : "\nMCP port: " + (config.mcpPort == 0 ? "Automatic" : config.mcpPort))
                 + "\nMCP tool pre-approval: " + config.autoApproveMcpTools
                 + "\nDesktop MCP integration: " + config.mcpDesktopTools
-                + (qwen ? "" : "\nBuilt-in shell tools disabled: " + config.disableShellTools)
+                + (api ? "" : "\nBuilt-in shell tools disabled: " + config.disableShellTools)
                 + nativePolicy(config));
         refreshModelControls();
     }
@@ -961,6 +968,20 @@ public final class SessionChatFrame extends ContentFrame implements DS_SingleRow
                     + "\nMax model rounds per turn: " + qwen.maxToolRounds
                     + "\nContext window: " + (qwen.contextWindow == 0 ? "Unknown (tokens used are shown without a percentage)" : qwen.contextWindow)
                     + "\nParallel tool calls: " + qwen.parallelToolCalls;
+        if (config instanceof AnthropicConfig anthropic) {
+            var thinking = anthropic.thinkingOptions();
+            return "\nBase URL: " + (anthropic.baseUrl == null || anthropic.baseUrl.isBlank()
+                        ? subapp.anthropicSettings().baseUrl + " (application setting)" : anthropic.baseUrl)
+                    + "\nAPI key file: " + subapp.anthropicSettings().keyFile()
+                    + "\nThinking: " + (thinking == null ? "Model default (not sent)" : thinking.toString())
+                    + "\nTemperature: " + (anthropic.temperature == null ? "Model default" : anthropic.temperature)
+                    + "\nMax output tokens: " + anthropic.maxTokens
+                    + "\nMax model rounds per turn: " + anthropic.maxToolRounds
+                    + "\nContext window: " + (anthropic.contextWindow == 0 ? "Unknown (tokens used are shown without a percentage)" : anthropic.contextWindow)
+                    + "\nParallel tool calls: " + anthropic.parallelToolCalls
+                    + "\nPrompt caching: " + anthropic.promptCaching
+                    + "\nBeta headers: " + (anthropic.betaHeaders.isEmpty() ? "(none)" : String.join(", ", anthropic.betaHeaders));
+        }
         ClaudeConfig claude = (ClaudeConfig) config;
         return "\nBuilt-in tools: " + (claude.tools == null ? "CLI defaults" : claude.tools.isEmpty() ? "None" : String.join(", ", claude.tools))
                 + "\nSelected built-in tool pre-approval: " + claude.autoApproveSelectedTools

@@ -7,6 +7,7 @@ import com.sodol.ucai.codex.CodexConfig;
 import com.sodol.ucai.codex_terminal.CodexTerminalConfig;
 import com.sodol.ucai.claude.ClaudeConfig;
 import com.sodol.ucai.qwen.QwenConfig;
+import com.sodol.ucai.anthropic.AnthropicConfig;
 import com.sodol.japp.subapps.headless_rider.BuiltinToolsSelector;
 import com.sodol.ucai.session.AgentModels;
 import com.sodol.ucai.session.AgentType;
@@ -41,8 +42,9 @@ public final class SessionSettingsDialog implements DS_SingleRowCfg {
     @DS_ORM protected String selectedAgent = AgentType.CODEX.id;
     private AgentType type;
     private final Map<AgentType, Button> radios = new java.util.EnumMap<>(AgentType.class);
-    private Button enableThinking, parallelToolCalls;
-    private Text thinkingBudget, maxTokens, temperature, maxToolRounds, contextWindow, baseUrl;
+    private Button enableThinking, parallelToolCalls, promptCaching;
+    private Combo thinkingMode, thinkingDisplay;
+    private Text thinkingBudget, maxTokens, temperature, maxToolRounds, contextWindow, baseUrl, betaHeaders;
     private Composite nativeOptions, toolsTab;
     private Combo builtinMode, webSearch;
     private BuiltinToolsSelector builtinSelector;
@@ -105,6 +107,7 @@ public final class SessionSettingsDialog implements DS_SingleRowCfg {
                 case CODEX -> "Codex (OpenAI)";
                 case CODEX_TERMINAL -> "Codex CLI in a terminal (OpenAI)";
                 case CLAUDE -> "Claude Code (Anthropic)";
+                case ANTHROPIC -> "Claude API (Anthropic)";
                 case QWEN -> "Qwen (Alibaba Cloud API)";
             });
             radio.setData(agent);
@@ -346,6 +349,9 @@ public final class SessionSettingsDialog implements DS_SingleRowCfg {
         } else if (config instanceof QwenConfig) {
             hint(claudeSettings, "Qwen settings are on General. The conversation is stored in UCAI and sent with each request; "
                     + "System prompt modes Append and Replace both send the selected prompt as the system message.");
+        } else if (config instanceof AnthropicConfig) {
+            hint(claudeSettings, "Claude API settings are on General. The conversation is stored in UCAI and sent with each request, "
+                    + "thinking blocks included as the API requires; System prompt modes Append and Replace both send the selected prompt as the system prompt.");
         } else {
             hint(claudeSettings, "Codex model, effort, sandbox and approval settings are on General. Web search and shell restrictions are on Built-in tools. "
                     + "Codex uses its selected home for remaining native configuration.");
@@ -481,6 +487,22 @@ public final class SessionSettingsDialog implements DS_SingleRowCfg {
             try { config.temperature = temperature.getText().isBlank() ? null : Double.valueOf(temperature.getText().trim()); }
             catch (NumberFormatException error) { throw new IllegalArgumentException("Temperature must be a number or blank."); }
             config.baseUrl = baseUrl.getText().isBlank() ? null : baseUrl.getText().trim();
+        } else if (result instanceof AnthropicConfig config) {
+            result.effort = AgentModels.supports(modelChoices, result.model, choice(effort)) ? choice(effort) : "";
+            config.thinkingMode = choice(thinkingMode);
+            config.thinkingDisplay = choice(thinkingDisplay);
+            config.thinkingBudget = number(thinkingBudget, "Thinking budget");
+            config.maxTokens = number(maxTokens, "Max output tokens");
+            config.maxToolRounds = number(maxToolRounds, "Max model rounds per turn");
+            config.contextWindow = number(contextWindow, "Context window tokens");
+            config.parallelToolCalls = parallelToolCalls.getSelection();
+            config.promptCaching = promptCaching.getSelection();
+            try { config.temperature = temperature.getText().isBlank() ? null : Double.valueOf(temperature.getText().trim()); }
+            catch (NumberFormatException error) { throw new IllegalArgumentException("Temperature must be a number or blank."); }
+            config.baseUrl = baseUrl.getText().isBlank() ? null : baseUrl.getText().trim();
+            config.betaHeaders = new ArrayList<>();
+            for (String line : betaHeaders.getText().split("[\\s,]+"))
+                if (!line.isBlank() && !config.betaHeaders.contains(line.trim())) config.betaHeaders.add(line.trim());
         } else {
             result.effort = choice(effort);
             ClaudeConfig config = (ClaudeConfig) result;
@@ -507,8 +529,8 @@ public final class SessionSettingsDialog implements DS_SingleRowCfg {
                 if (!line.isBlank() && !config.nativeReadPatterns.contains(line.trim())) config.nativeReadPatterns.add(line.trim());
         }
         result.systemPromptMode = choice(promptMode);
-        if (type == AgentType.QWEN) {
-            // Qwen has no native home and runs its tools in process.
+        if (type.isApi()) {
+            // An API agent has no native home and runs its tools in process.
             result.agentHome = null;
             result.mcpPort = 0;
         } else {
@@ -548,7 +570,7 @@ public final class SessionSettingsDialog implements DS_SingleRowCfg {
 
     private void agentOptions(SessionConfig config) {
         for (Control control : nativeOptions.getChildren()) control.dispose();
-        effort = null; // Qwen has no effort control; the Codex and Claude branches rebuild it.
+        effort = null; // Each branch rebuilds its own effort control.
         switch (config) {
             case CodexConfig codex -> {
                 effort = combo(nativeOptions, "Reasoning effort", AgentModels.efforts(type, modelChoices, chosenModel()), config.effort);
@@ -580,6 +602,24 @@ public final class SessionSettingsDialog implements DS_SingleRowCfg {
                 hint(nativeOptions, "Blank model uses " + QwenConfig.DEFAULT_MODEL + ". The API key is read from "
                         + com.sodol.ucai.qwen.QwenSettings.KEY_FILE + " in the cloud storage directory when a message is sent.");
             }
+            case AnthropicConfig anthropic -> {
+                effort = combo(nativeOptions, "Effort", AgentModels.efforts(type, modelChoices, chosenModel()), config.effort);
+                thinkingMode = combo(nativeOptions, "Thinking", AnthropicConfig.THINKING_MODES, anthropic.thinkingMode);
+                thinkingDisplay = combo(nativeOptions, "Thinking display", AnthropicConfig.THINKING_DISPLAYS, anthropic.thinkingDisplay);
+                hint(nativeOptions, "Default thinking is adaptive on current models, steered by effort; enabled is the fixed budget that models from 4.7 on reject. "
+                        + "Summarized display shows the reasoning in the transcript; the API's own default hides it.");
+                thinkingBudget = text(nativeOptions, "Thinking budget (enabled mode only)", Integer.toString(anthropic.thinkingBudget), false);
+                maxTokens = text(nativeOptions, "Max output tokens (required)", Integer.toString(anthropic.maxTokens), false);
+                temperature = text(nativeOptions, "Temperature (blank = model default)", anthropic.temperature == null ? "" : anthropic.temperature.toString(), false);
+                maxToolRounds = text(nativeOptions, "Max model rounds per turn", Integer.toString(anthropic.maxToolRounds), false);
+                contextWindow = text(nativeOptions, "Context window tokens (0 = unknown)", Integer.toString(anthropic.contextWindow), false);
+                parallelToolCalls = check(nativeOptions, "Allow parallel tool calls", anthropic.parallelToolCalls);
+                promptCaching = check(nativeOptions, "Prompt caching (system prompt and latest message as cache breakpoints)", anthropic.promptCaching);
+                baseUrl = text(nativeOptions, "Base URL (blank = Options > UCAI)", anthropic.baseUrl, false);
+                betaHeaders = text(nativeOptions, "Beta headers (one per line)", String.join("\n", anthropic.betaHeaders), true);
+                hint(nativeOptions, "Blank model uses " + AnthropicConfig.DEFAULT_MODEL + ". The API key is read from "
+                        + com.sodol.ucai.anthropic.AnthropicSettings.KEY_FILE + " in the cloud storage directory when a message is sent.");
+            }
             default -> throw new IllegalArgumentException("Unsupported session configuration.");
         }
         nativeOptions.layout(true, true);
@@ -587,10 +627,10 @@ public final class SessionSettingsDialog implements DS_SingleRowCfg {
 
     /** Settings with no meaning for the selected agent are shown disabled. */
     private void updateAgentControls() {
-        boolean qwen = type == AgentType.QWEN;
-        homeMode.setEnabled(!qwen);
-        homeDirectory.setEnabled(!qwen);
-        mcpPort.setEnabled(!qwen);
+        boolean api = type.isApi();
+        homeMode.setEnabled(!api);
+        homeDirectory.setEnabled(!api);
+        mcpPort.setEnabled(!api);
         updateEffortChoices();
     }
 
@@ -631,9 +671,10 @@ public final class SessionSettingsDialog implements DS_SingleRowCfg {
                 @Override public void handleEvent(Event event) { updateNativeRead(); }
             });
             updateNativeRead();
-        } else if (config instanceof QwenConfig) {
+        } else if (config instanceof QwenConfig || config instanceof AnthropicConfig) {
             disableShellTools.setEnabled(false);
-            hint(toolsTab, "Qwen has no built-in tools. UCAI runs the tools selected on the MCP tab itself; Qwen only requests them.");
+            String agent = config instanceof QwenConfig ? "Qwen" : "The Claude API";
+            hint(toolsTab, agent + " has no built-in tools. UCAI runs the tools selected on the MCP tab itself; the model only requests them.");
             hint(toolsTab, "Without tool pre-approval, each tool call opens a dialog. A tool call is saved before it runs and is never run again automatically.");
         } else if (config instanceof CodexTerminalConfig) {
             // No web search control: the terminal agent passes no such flag on the command line.

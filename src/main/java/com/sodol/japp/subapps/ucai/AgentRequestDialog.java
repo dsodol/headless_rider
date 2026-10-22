@@ -38,6 +38,7 @@ public final class AgentRequestDialog {
         this.answer = answer;
         shell = new Shell(parent, SWT.DIALOG_TRIM | SWT.APPLICATION_MODAL | SWT.RESIZE);
         String agent = request.path("method").asText().startsWith("claude/") ? "Claude Code"
+                : request.path("method").asText().startsWith("anthropic/") ? "Claude API"
                 : request.path("method").asText().startsWith("qwen/") ? "Qwen" : "Codex";
         shell.setText(agent + " — Your response");
         shell.setLayout(new GridLayout(1, false));
@@ -110,8 +111,8 @@ public final class AgentRequestDialog {
                 decision("Decline", "decline", params);
                 decision("Cancel turn", "cancel", params);
             }
-            case "qwen/tool_approval" -> {
-                label("Qwen requests to run the UCAI tool " + params.path("tool").asText() + ".");
+            case "qwen/tool_approval", "anthropic/tool_approval" -> {
+                label((method.startsWith("qwen/") ? "Qwen" : "Claude") + " requests to run the UCAI tool " + params.path("tool").asText() + ".");
                 details(params.path("arguments"));
                 decision("Allow once", "accept", params);
                 decision("Allow tool for session", "acceptForSession", params);

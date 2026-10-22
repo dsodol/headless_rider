@@ -60,7 +60,7 @@ public final class UcaiHttpApi {
                 case "--help" -> {
                     System.out.println("UcaiHttpApi [--wd directory] [--port 8787|0] [--token-file path]"
                             + " [--discovery-file path] [--cloud-dir directory] [--check-schema]");
-                    System.out.println("--cloud-dir is japp's cloud storage directory containing .qwen_api_key"
+                    System.out.println("--cloud-dir is japp's cloud storage directory containing .qwen_api_key and .anthropic_api_key"
                             + " (default: %USERPROFILE%\\OneDrive\\.japp).");
                     System.out.println("--check-schema creates and removes only a generated ucai_pm_check_<uuid> schema.");
                     return;
@@ -80,8 +80,9 @@ public final class UcaiHttpApi {
         try {
             projects.initialize();
             com.sodol.ucai.qwen.QwenSettings qwen = com.sodol.ucai.qwen.QwenSettings.load(workingDirectory);
-            if (cloudDirectory != null) qwen.cloudStorageDirectory = cloudDirectory;
-            final UcaiHttpServer server = new UcaiHttpServer(projects, workingDirectory, port, token, null, null, qwen);
+            com.sodol.ucai.anthropic.AnthropicSettings anthropic = com.sodol.ucai.anthropic.AnthropicSettings.load(workingDirectory);
+            if (cloudDirectory != null) { qwen.cloudStorageDirectory = cloudDirectory; anthropic.cloudStorageDirectory = cloudDirectory; }
+            final UcaiHttpServer server = new UcaiHttpServer(projects, workingDirectory, port, token, null, null, qwen, anthropic, false);
             safeToClean = false;
             try {
                 Thread hook = new Thread(new Runnable() {

@@ -54,6 +54,7 @@ public final class UcaiHttpServer implements AutoCloseable {
     private final Path workingDirectory;
     private final com.sodol.ucai.session.AgentHomes homes;
     private final QwenSettings qwen;
+    private final com.sodol.ucai.anthropic.AnthropicSettings anthropic;
     private final boolean claudeChannelServer;
     private final byte[] authorization;
     private final List<String> commandOverride;
@@ -81,16 +82,16 @@ public final class UcaiHttpServer implements AutoCloseable {
         this(projects, workingDirectory, port, token, commandOverride, claudeCommandOverride, null);
     }
 
-    /** A null Qwen configuration loads the saved application endpoints and the default cloud storage directory. */
+    /** A null Qwen or Anthropic configuration loads the saved application endpoints and the default cloud storage directory. */
     public UcaiHttpServer(ProjectStore projects, Path workingDirectory, int port, String token,
                           List<String> commandOverride, List<String> claudeCommandOverride, QwenSettings qwen) throws Exception {
-        this(projects, workingDirectory, port, token, commandOverride, claudeCommandOverride, qwen, false);
+        this(projects, workingDirectory, port, token, commandOverride, claudeCommandOverride, qwen, null, false);
     }
 
     /** Read-only answers GETs and refuses every POST, so it never starts an agent. */
     public UcaiHttpServer(ProjectStore projects, Path workingDirectory, int port, String token,
                           List<String> commandOverride, List<String> claudeCommandOverride, QwenSettings qwen,
-                          boolean readOnly) throws Exception {
+                          com.sodol.ucai.anthropic.AnthropicSettings anthropic, boolean readOnly) throws Exception {
         this.readOnly = readOnly;
         if (token == null || token.length() < 32 || !token.matches("[A-Za-z0-9_-]+"))
             throw new IllegalArgumentException("HTTP token must contain at least 32 URL-safe characters.");
@@ -99,6 +100,7 @@ public final class UcaiHttpServer implements AutoCloseable {
         this.workingDirectory = workingDirectory.toAbsolutePath().normalize();
         this.homes = com.sodol.ucai.session.AgentHomes.load(this.workingDirectory);
         this.qwen = qwen == null ? QwenSettings.load(this.workingDirectory) : qwen;
+        this.anthropic = anthropic == null ? com.sodol.ucai.anthropic.AnthropicSettings.load(this.workingDirectory) : anthropic;
         this.claudeChannelServer = com.sodol.ucai.session.UcaiSavedOptions.claudeChannelServer(this.workingDirectory);
         this.authorization = ("Bearer " + token).getBytes(StandardCharsets.UTF_8);
         this.commandOverride = commandOverride == null ? null : List.copyOf(commandOverride);
@@ -405,10 +407,10 @@ public final class UcaiHttpServer implements AutoCloseable {
                         List<String> override = switch (type) {
                             case CODEX -> commandOverride;
                             // The terminal agent has no launcher to override: the CLI runs in the UI.
-                            case CODEX_TERMINAL, QWEN -> null;
+                            case CODEX_TERMINAL, QWEN, ANTHROPIC -> null;
                             case CLAUDE -> claudeCommandOverride;
                         };
-                        agent = new ApiSession(id, projects, type, commands, override, homes, qwen, claudeChannelServer);
+                        agent = new ApiSession(id, projects, type, commands, override, homes, qwen, anthropic, claudeChannelServer);
                         agents.put(id, agent);
                     }
                 }

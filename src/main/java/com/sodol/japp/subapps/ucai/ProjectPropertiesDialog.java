@@ -58,7 +58,7 @@ public final class ProjectPropertiesDialog implements DS_SingleRowCfg {
     private Text mcpDirectories;
     private Text librarySummary;
     private Text effectiveText;
-    private Text codexDefaults, claudeDefaults, qwenDefaults;
+    private Text codexDefaults, claudeDefaults, anthropicDefaults, qwenDefaults;
     private Combo systemPrompt;
     private Combo initialPrompt;
     private Button inheritModel;
@@ -124,6 +124,9 @@ public final class ProjectPropertiesDialog implements DS_SingleRowCfg {
         label(agents, "Claude defaults (JSON)");
         claudeDefaults = text(agents, true, 160);
         watch(claudeDefaults);
+        label(agents, "Claude API defaults (JSON)");
+        anthropicDefaults = text(agents, true, 160);
+        watch(anthropicDefaults);
         label(agents, "Qwen defaults (JSON)");
         qwenDefaults = text(agents, true, 160);
         watch(qwenDefaults);
@@ -353,6 +356,7 @@ public final class ProjectPropertiesDialog implements DS_SingleRowCfg {
                 effectiveText.setText("");
                 codexDefaults.setText("null");
                 claudeDefaults.setText("null");
+                anthropicDefaults.setText("null");
                 qwenDefaults.setText("null");
             } else {
                 ProjectCatalog preview = catalog.with(original);
@@ -374,6 +378,7 @@ public final class ProjectPropertiesDialog implements DS_SingleRowCfg {
                 ProjectDefaults defaults = original.defaults;
                 codexDefaults.setText(json(defaults.codex));
                 claudeDefaults.setText(json(defaults.claude));
+                anthropicDefaults.setText(json(defaults.anthropic));
                 qwenDefaults.setText(json(defaults.qwen));
                 inheritModel.setSelection(defaults.model == null);
                 model.setText(defaults.model == null ? effective.model : defaults.model);
@@ -516,6 +521,7 @@ public final class ProjectPropertiesDialog implements DS_SingleRowCfg {
                 : new ArrayList<>(Arrays.asList(mcpDirectories.getText().split("\\R")));
         defaults.codex = parseAgentDefaults(codexDefaults);
         defaults.claude = parseAgentDefaults(claudeDefaults);
+        defaults.anthropic = parseAgentDefaults(anthropicDefaults);
         defaults.qwen = parseAgentDefaults(qwenDefaults);
         return result;
     }
@@ -551,6 +557,7 @@ public final class ProjectPropertiesDialog implements DS_SingleRowCfg {
                     + "\n\nAdditional MCP directories\n" + display(String.join("\n", effective.mcpDirectories))
                     + "\n\nCodex defaults\n" + json(effective.codex)
                     + "\n\nClaude defaults\n" + json(effective.claude)
+                    + "\n\nClaude API defaults\n" + json(effective.anthropic)
                     + "\n\nQwen defaults\n" + json(effective.qwen)
                     + "\n\nNext session number\n" + draft.nextSessionNumber);
         } catch (Exception error) {

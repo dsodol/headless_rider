@@ -43,7 +43,7 @@ public final class AgentModels {
     public static List<String> efforts(AgentType type) {
         return switch (type) {
             case CODEX, CODEX_TERMINAL -> List.of(DEFAULT, "low", "medium", "high", "xhigh", "max", "ultra");
-            case CLAUDE -> List.of(DEFAULT, "low", "medium", "high", "xhigh", "max");
+            case CLAUDE, ANTHROPIC -> List.of(DEFAULT, "low", "medium", "high", "xhigh", "max");
             // Native low/medium/xhigh plus the OpenAI-style aliases Qwen maps onto them.
             case QWEN -> List.of(DEFAULT, "none", "minimal", "low", "medium", "high", "xhigh", "max");
         };
@@ -83,6 +83,11 @@ public final class AgentModels {
                 // Claude Code resolves its own aliases; the catalogue replaces these once connected.
                 for (String id : List.of("opus", "sonnet", "haiku", "claude-fable-5-1", "claude-opus-5-5",
                         "claude-opus-5", "claude-sonnet-5")) choices.add(new Choice(id, id));
+            }
+            case ANTHROPIC -> {
+                // The API's own list replaces these once a session has read it (Refresh in the session dialog).
+                for (String id : List.of(com.sodol.ucai.anthropic.AnthropicConfig.DEFAULT_MODEL, "claude-opus-5-5",
+                        "claude-sonnet-5-5", "claude-haiku-5-5")) choices.add(new Choice(id, id));
             }
             case QWEN -> {
                 for (String id : List.of(QwenConfig.DEFAULT_MODEL, "qwen3.8-flash", "qwen3.7-plus"))
@@ -125,6 +130,23 @@ public final class AgentModels {
                     if (id.isEmpty()) continue;
                     choices.add(model.isTextual() ? new Choice(id, id)
                             : new Choice(id, label(model, id), model.path("description").asText(""), "", List.of()));
+                }
+            }
+            case ANTHROPIC -> {
+                // GET /v1/models: each model names the effort levels it supports and its context window.
+                for (JsonNode model : response.path("data")) {
+                    String id = text(model, "id");
+                    if (id.isEmpty() || "retired".equals(model.path("lifecycle").asText())) continue;
+                    List<String> efforts = new ArrayList<>();
+                    efforts.add(DEFAULT);
+                    JsonNode effort = model.path("capabilities").path("effort");
+                    if (effort.path("supported").asBoolean(false))
+                        for (String level : List.of("low", "medium", "high", "xhigh", "max"))
+                            if (effort.path(level).path("supported").asBoolean(false)) efforts.add(level);
+                    String description = model.path("max_input_tokens").asLong(0) > 0
+                            ? "context " + TranscriptMeta.tokens(model.path("max_input_tokens").asLong()) + " tokens" : "";
+                    if ("deprecated".equals(model.path("lifecycle").asText())) description += (description.isEmpty() ? "" : ", ") + "deprecated";
+                    choices.add(new Choice(id, label(model, id), description, "", efforts.size() > 1 ? List.copyOf(efforts) : List.of()));
                 }
             }
             case QWEN -> {
