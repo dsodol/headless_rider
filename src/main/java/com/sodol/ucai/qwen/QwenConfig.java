@@ -56,17 +56,11 @@ public final class QwenConfig extends SessionConfig {
         if (maxToolRounds < 1 || maxToolRounds > 500) throw new IllegalArgumentException("Max tool rounds must be from 1 to 500.");
     }
 
-    /** One system message: the selected prompt (unless None), project instructions and the tool context. */
-    public String systemMessage(String workingDirectory) {
+    /** One system message: the selected prompt (unless None) and project instructions, nothing generated. */
+    public String systemMessage() {
         StringBuilder text = new StringBuilder();
         if (!"none".equals(systemPromptMode) && !systemPrompt.isEmpty()) text.append(systemPrompt);
         if (!instructions.isEmpty()) text.append(text.isEmpty() ? "" : "\n\n").append(instructions);
-        if (mcpEnabled) {
-            text.append(text.isEmpty() ? "" : "\n\n").append("Working directory: ").append(workingDirectory);
-            if (!mcpDirectories.isEmpty()) text.append("\nAdditional directories: ").append(String.join(", ", mcpDirectories));
-            text.append("\nUse the provided tools to inspect").append(developmentTools ? " and change" : "")
-                    .append(" files; pass absolute paths.");
-        }
         return text.toString();
     }
 

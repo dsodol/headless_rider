@@ -366,15 +366,12 @@ public final class QwenAgent implements SessionAgent {
         flushRecords();
         checkStop();
         ArrayNode list = body.putArray("messages");
-        String system = config.systemMessage(data.session().workingDirectory());
+        String system = config.systemMessage();
         if (!system.isEmpty()) list.addObject().put("role", "system").put("content", system);
         synchronized (messages) { for (ObjectNode message : messages) list.add(message); }
         config.addTools(body, toolDefinitions);
-        ObjectNode summary = body.deepCopy();
-        // Messages are saved individually as their own events; the request trace records the count.
-        summary.set("messages", obj().put("count", list.size()).put("note", "Messages are the saved submission, message and tool-result events."));
-        if (summary.has("tools")) summary.set("tools", obj().put("count", summary.path("tools").size()));
-        trace("http-request", turn, round, baseUrl + "/chat/completions\n" + summary.toPrettyString());
+        // The request body exactly as sent: system, messages and tools verbatim.
+        trace("http-request", turn, round, baseUrl + "/chat/completions\n" + body.toPrettyString());
         final Accumulator reply = new Accumulator();
         QwenClient client = new QwenClient(baseUrl, key);
         call = client;

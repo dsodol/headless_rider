@@ -228,8 +228,13 @@ public class AnthropicAgentChecks {
         equal(true, withTools.path("tool_choice").path("disable_parallel_tool_use").asBoolean(), "Parallel calls off maps to the API flag");
         config.mcpEnabled = true;
         config.instructions = "Be brief.";
-        String system = config.systemMessage("C:/work");
-        equal(true, system.startsWith("Be brief.") && system.contains("Working directory: C:/work"), "System prompt carries instructions and the directory");
+        equal("Be brief.", config.systemMessage(), "System prompt is the instructions alone; nothing is generated");
+        config.systemPrompt = "You are terse.";
+        equal("You are terse.\n\nBe brief.", config.systemMessage(), "System prompt is the selected prompt then instructions");
+        config.systemPromptMode = "none";
+        equal("Be brief.", config.systemMessage(), "Mode none drops the selected prompt");
+        config.instructions = "";
+        equal("", config.systemMessage(), "Nothing configured sends no system prompt");
     }
 
     private static void catalogue() throws Exception {

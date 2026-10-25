@@ -436,7 +436,7 @@ public final class AnthropicAgent implements SessionAgent {
         record("local", event("anthropic/request", requestSettings));
         flushRecords();
         checkStop();
-        String system = config.systemMessage(data.session().workingDirectory());
+        String system = config.systemMessage();
         if (!system.isEmpty()) {
             ObjectNode block = body.putArray("system").addObject().put("type", "text").put("text", system);
             if (config.promptCaching) block.putObject("cache_control").put("type", "ephemeral");
@@ -453,12 +453,8 @@ public final class AnthropicAgent implements SessionAgent {
             list.set(list.size() - 1, last);
         }
         config.addTools(body, toolDefinitions);
-        ObjectNode summary = body.deepCopy();
-        // Messages are saved individually as their own events; the request trace records the count.
-        summary.set("messages", obj().put("count", list.size()).put("note", "Messages are the saved submission, message and tool-result events."));
-        if (summary.has("tools")) summary.set("tools", obj().put("count", summary.path("tools").size()));
-        if (summary.has("system")) summary.set("system", obj().put("length", system.length()).put("cached", config.promptCaching));
-        trace("http-request", turn, round, baseUrl + "/v1/messages\n" + summary.toPrettyString());
+        // The request body exactly as sent: system, messages and tools verbatim.
+        trace("http-request", turn, round, baseUrl + "/v1/messages\n" + body.toPrettyString());
         final Accumulator reply = new Accumulator();
         AnthropicClient client = new AnthropicClient(baseUrl, key, config.betaHeaders);
         call = client;
