@@ -294,7 +294,7 @@ public final class ClaudeAgent implements SessionAgent {
             if (!correlated && turns.size() == 1) turns.clear();
             boolean error = value.path("is_error").asBoolean() || !"success".equals(value.path("subtype").asText());
             store.state(sessionId, turns.isEmpty() ? (error ? "failed" : "idle") : "running");
-            publishStatus(error ? "Claude turn failed · see transcript" : "Turn completed");
+            publishStatus(error ? "Claude turn failed · see transcript" : TURN_COMPLETED);
         }
     }
 

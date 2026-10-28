@@ -623,7 +623,7 @@ public final class CodexAgent implements SessionAgent {
                 String status = params.path("turn").path("status").asText("completed");
                 persistState("failed".equals(status) ? status : params.path("turn").path("status").asText("idle"));
                 String reason = turnFailure(params.path("turn"));
-                if (reason == null) listener.status("Turn " + status, false);
+                if (reason == null) listener.status("completed".equals(status) ? TURN_COMPLETED : "Turn " + status, false);
                 else {
                     // Without this the turn reports only "Turn failed" and the cause stays in the
                     // child's stderr, where nothing reads it.

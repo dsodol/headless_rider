@@ -402,7 +402,7 @@ public final class AnthropicAgent implements SessionAgent {
         String summary = " · took " + TranscriptMeta.duration((System.nanoTime() - turnStart) / 1_000_000)
                 + TranscriptMeta.context(promptTokens, config.contextWindow).replace(" | ", " · ");
         listener.status(switch (status) {
-            case "completed" -> "Turn completed";
+            case "completed" -> TURN_COMPLETED;
             case "interrupted" -> "Interrupted";
             case "limit" -> "Stopped at the tool-round limit";
             default -> "Claude API turn failed · see transcript";

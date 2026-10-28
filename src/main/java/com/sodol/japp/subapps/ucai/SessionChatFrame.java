@@ -70,6 +70,16 @@ public final class SessionChatFrame extends ContentFrame implements DS_SingleRow
     @DS_ORM protected int selectedTab;
     @DS_ORM protected int transcriptWeight = 4;
     @DS_ORM protected int inputWeight = 1;
+    static final String AUTO_CONTINUE_TEXT = "review, verify you completed the task in full, if not, continue. "
+            + "If complete, call the " + TaskCompleteTool.NAME + " tool.";
+    @DS_ORM protected boolean autoContinue;
+    @DS_ORM protected String autoContinueText = AUTO_CONTINUE_TEXT;
+    @DS_ORM protected int autoContinueLimit = 20;
+    /** Review messages sent since the user's own last message; the limit caps it. */
+    private int autoContinueCount;
+    private String autoContinueStoppedAt;
+    private Button autoContinueCheck;
+    private Label autoContinueNote;
     private final UcaiSubapp subapp;
     private final Display display;
     private ProjectStore store;
@@ -263,6 +273,8 @@ public final class SessionChatFrame extends ContentFrame implements DS_SingleRow
             observer.setTrackedFiles(trackedFiles::getTrackedPaths);
             observerTab.setControl(observer);
         }
+        // Last, so the saved tab index of every existing session still points at the same tab.
+        if (type != AgentType.CODEX_TERMINAL) buildAutoContinue();
         Composite bottom = new Composite(sash, SWT.NONE);
         GridLayout bottomLayout = new GridLayout(1, false);
         bottomLayout.marginHeight = bottomLayout.marginWidth = bottomLayout.verticalSpacing = 0;
@@ -440,6 +452,125 @@ public final class SessionChatFrame extends ContentFrame implements DS_SingleRow
             log.warn("Session {}: could not read the stored rollout cursor", sessionId, error);
             return 0;
         }
+    }
+
+    /**
+     * When a turn completes, the message here goes out by itself, until the agent calls
+     * task_complete, the box is unticked, or the limit of messages in a row is reached.
+     */
+    private void buildAutoContinue() {
+        CTabItem autoTab = new CTabItem(tabs, SWT.NONE);
+        autoTab.setText("Auto continue");
+        Composite page = new Composite(tabs, SWT.NONE);
+        page.setLayout(new GridLayout(2, false));
+        autoTab.setControl(page);
+        autoContinueCheck = new Button(page, SWT.CHECK);
+        autoContinueCheck.setText("Auto continue");
+        autoContinueCheck.setToolTipText("When a turn completes, send the message below. The agent switches this off by calling "
+                + TaskCompleteTool.NAME + ".");
+        autoContinueCheck.setLayoutData(new GridData(SWT.FILL, SWT.CENTER, true, false, 2, 1));
+        autoContinueCheck.addListener(SWT.Selection, new Listener() {
+            @Override public void handleEvent(Event event) {
+                autoContinue = autoContinueCheck.getSelection();
+                // Ticking the box by hand starts a fresh run, as a message of the user's own does.
+                autoContinueCount = 0;
+                autoContinueStoppedAt = null;
+                log.debug("Session {}: auto continue switched {} by the user", sessionId, autoContinue ? "on" : "off");
+                refreshAutoContinue();
+            }
+        });
+        new Label(page, SWT.NONE).setText("Stop after this many in a row:");
+        final Spinner limit = new Spinner(page, SWT.BORDER);
+        limit.setValues(Math.max(1, autoContinueLimit), 1, 1000, 0, 1, 10);
+        limit.setToolTipText("Sending a message yourself starts the count again.");
+        limit.addListener(SWT.Modify, new Listener() {
+            @Override public void handleEvent(Event event) { autoContinueLimit = limit.getSelection(); refreshAutoContinue(); }
+        });
+        Label prompt = new Label(page, SWT.NONE);
+        prompt.setText("Message sent when a turn completes:");
+        prompt.setLayoutData(new GridData(SWT.FILL, SWT.CENTER, true, false, 2, 1));
+        final Text message = new Text(page, SWT.BORDER | SWT.MULTI | SWT.WRAP | SWT.V_SCROLL);
+        message.setText(autoContinueText == null ? "" : autoContinueText);
+        message.setLayoutData(new GridData(SWT.FILL, SWT.FILL, true, true, 2, 1));
+        message.addListener(SWT.Modify, new Listener() {
+            @Override public void handleEvent(Event event) { autoContinueText = message.getText(); }
+        });
+        autoContinueNote = new Label(page, SWT.WRAP);
+        autoContinueNote.setLayoutData(new GridData(SWT.FILL, SWT.CENTER, true, false, 2, 1));
+        refreshAutoContinue();
+    }
+
+    /** The agent gets task_complete only with HR MCP tools and the desktop integration on. */
+    private boolean autoContinueToolMissing() {
+        return data == null || !data.config().mcpEnabled || !data.config().mcpDesktopTools;
+    }
+
+    private void refreshAutoContinue() {
+        if (autoContinueCheck == null || autoContinueCheck.isDisposed()) return;
+        autoContinueCheck.setSelection(autoContinue);
+        autoContinueCheck.setEnabled(inputUsable() && !autoContinueToolMissing());
+        int limit = Math.max(1, autoContinueLimit);
+        String note;
+        if (!inputUsable()) note = "This session is read-only here.";
+        else if (autoContinueToolMissing()) note = "Needs HR MCP tools and Desktop MCP integration in Session Settings, "
+                + "so the agent can call " + TaskCompleteTool.NAME + ".";
+        else if (!autoContinue) note = autoContinueStoppedAt == null ? "Off."
+                : "Switched off by the agent (" + TaskCompleteTool.NAME + ") at " + autoContinueStoppedAt + ".";
+        else if (autoContinueCount >= limit) note = "Paused: " + autoContinueCount
+                + " sent in a row. Send a message yourself to start counting again.";
+        else note = "On · " + autoContinueCount + " of " + limit + " sent since your last message.";
+        autoContinueNote.setText(note);
+        autoContinueNote.getParent().layout(true);
+    }
+
+    /** A turn completed and the agent waits for input: send the review message unless something rules it out. */
+    private void autoContinueAfterTurn() {
+        if (!autoContinue || autoContinueCheck == null || agent == null || !inputUsable() || autoContinueToolMissing()) return;
+        String text = autoContinueText == null ? "" : autoContinueText.strip();
+        int limit = Math.max(1, autoContinueLimit);
+        String skipped = closing ? "the chat is closing"
+                : interrupting ? "Stop was pressed"
+                : submissionId != null ? "a submission is pending"
+                : requestDialog != null && !requestDialog.isDisposed() ? "a request dialog is open"
+                : settingsDialog != null && !settingsDialog.isDisposed() ? "Session Settings is open"
+                : text.isEmpty() ? "the message is empty"
+                : autoContinueCount >= limit ? "the limit of " + limit + " in a row is reached"
+                : null;
+        if (skipped != null) {
+            log.debug("Session {}: auto continue not sent because {}", sessionId, skipped);
+            refreshAutoContinue();
+            return;
+        }
+        autoContinueCount++;
+        log.info("Session {}: auto continue {} of {}", sessionId, autoContinueCount, limit);
+        refreshAutoContinue();
+        submit(text, List.of(), null, "Auto continue " + autoContinueCount + "/" + limit + " · submitting…");
+    }
+
+    /**
+     * task_complete, called on an MCP thread. It waits for the UI, so the box is off before the agent
+     * has its answer and so before the turn can complete and ask for another review.
+     */
+    private String taskComplete() {
+        final String[] reply = { "This chat is closed; nothing was changed." };
+        try {
+            display.syncExec(new Runnable() {
+                @Override public void run() {
+                    if (isDisposed()) return;
+                    boolean wasOn = autoContinue;
+                    autoContinue = false;
+                    if (wasOn) autoContinueStoppedAt = java.time.LocalTime.now()
+                            .format(java.time.format.DateTimeFormatter.ofPattern("HH:mm:ss"));
+                    log.info("Session {}: the agent called {}, auto continue was {}", sessionId, TaskCompleteTool.NAME, wasOn ? "on" : "off");
+                    refreshAutoContinue();
+                    reply[0] = wasOn ? "Auto continue is now off; no further review messages will be sent."
+                            : "Auto continue was already off; nothing was changed.";
+                }
+            });
+        } catch (org.eclipse.swt.SWTException closed) {
+            log.debug("Session {}: {} arrived after the display closed", sessionId, TaskCompleteTool.NAME);
+        }
+        return reply[0];
     }
 
     private void debugLayout(String phase) {
@@ -686,21 +817,31 @@ public final class SessionChatFrame extends ContentFrame implements DS_SingleRow
             log.debug("Session {}: Send ignored because the draft is empty", sessionId);
             return;
         }
-        if (agent.isClosed()) startAgent();
-        submittedDraft = draft();
-        submissionId = UUID.randomUUID().toString();
         final String text = input.getText();
         final List<Path> files = input.getAttachedFiles();
         backup.save(text);
+        // A message of the user's own starts a new run of auto continues.
+        autoContinueCount = 0;
+        refreshAutoContinue();
+        submit(text, files, draft(), "Submitting…");
+    }
+
+    /**
+     * Hands a message to the agent. sentDraft is the input it came from, cleared now and restored
+     * if the send fails; null for an auto continue, which leaves whatever is typed there alone.
+     */
+    private void submit(final String text, final List<Path> files, final JsonNode sentDraft, String statusText) {
+        if (agent.isClosed()) startAgent();
+        submittedDraft = sentDraft;
+        submissionId = UUID.randomUUID().toString();
         final String pending = submissionId;
-        final JsonNode sentDraft = submittedDraft;
-        log.debug("Session {}: submitting {}, agentType={}", sessionId, pending, type);
+        log.debug("Session {}: submitting {}, agentType={}, fromInput={}", sessionId, pending, type, sentDraft != null);
         // The message leaves the input and enters the transcript now, not when the agent confirms
         // it: that waits for a launch, the journal and the pipe. Every projection shows a
         // submission as user:<id>, so the stored event replaces this item in place.
-        input.clearAndFocus();
+        if (sentDraft != null) input.clearAndFocus();
         showSent(pending, text, files);
-        showStatus("Submitting…", true);
+        showStatus(statusText, true);
         agent.sendAsync(pending, text, files).whenComplete(new BiConsumer<Void, Throwable>() {
             @Override public void accept(Void value, Throwable error) {
                 log.debug("Session {}: submission {} completed, success={}", sessionId, pending, error == null);
@@ -712,7 +853,7 @@ public final class SessionChatFrame extends ContentFrame implements DS_SingleRow
                             refreshStatus();
                         }
                         // Unsent text returns to the input unless something new was typed there.
-                        if (input != null && !input.isDisposed() && input.getText().isEmpty()
+                        if (sentDraft != null && input != null && !input.isDisposed() && input.getText().isEmpty()
                                 && input.getAttachedFiles().isEmpty()) restoreDraft(sentDraft);
                         // The journal decides what was submitted; drop the item shown ahead of it.
                         if (transcript != null && !transcript.isDisposed()) transcript.reload();
@@ -939,6 +1080,7 @@ public final class SessionChatFrame extends ContentFrame implements DS_SingleRow
                 + (api ? "" : "\nBuilt-in shell tools disabled: " + config.disableShellTools)
                 + nativePolicy(config));
         refreshModelControls();
+        refreshAutoContinue();
     }
 
     private String homeDescription(SessionConfig config) {
@@ -1150,6 +1292,12 @@ public final class SessionChatFrame extends ContentFrame implements DS_SingleRow
                             return new com.sodol.japp.subapps.headless_rider.PermissionPromptTool(display);
                         }
                     }, com.sodol.japp.subapps.headless_rider.PermissionPromptTool.schema());
+                    // Listed whatever the box shows: the tool list is fixed when the agent starts.
+                    context.addTool(new Supplier<com.sodol.dscw.mcp.tools.McpTool>() {
+                        @Override public com.sodol.dscw.mcp.tools.McpTool get() {
+                            return new TaskCompleteTool(SessionChatFrame.this::taskComplete);
+                        }
+                    }, TaskCompleteTool.schema());
                     for (com.sodol.japp.core.McpToolContributor contributor : contributors)
                         contributor.registerMcpTools(context, registry, "ucai:" + sessionId);
                 }
@@ -1174,7 +1322,10 @@ public final class SessionChatFrame extends ContentFrame implements DS_SingleRow
         @Override public void status(final String text, final boolean active) {
             log.debug("Session {}: status={}, active={}", sessionId, text, active);
             ui(new Runnable() {
-                @Override public void run() { showStatus(interrupting && active ? "Stopping…" : text, active); }
+                @Override public void run() {
+                    showStatus(interrupting && active ? "Stopping…" : text, active);
+                    if (!active && text != null && text.startsWith(SessionAgent.TURN_COMPLETED)) autoContinueAfterTurn();
+                }
             });
         }
         @Override public void request(final JsonNode request) {
@@ -1195,7 +1346,8 @@ public final class SessionChatFrame extends ContentFrame implements DS_SingleRow
             ui(new Runnable() {
                 @Override public void run() {
                     if (id.equals(submissionId)) {
-                        // send() already cleared the input; anything there now is a new draft.
+                        // send() already cleared the input and an auto continue never used it, so
+                        // anything there now is a draft still to be saved.
                         lastDraft = CodexAgent.emptyDraft();
                         submissionId = null;
                         submittedDraft = null;

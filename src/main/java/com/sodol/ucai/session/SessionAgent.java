@@ -8,6 +8,12 @@ import java.util.function.Consumer;
 
 /** Operations shared by the Codex and Claude Code runtimes. Callbacks run off SWT. */
 public interface SessionAgent {
+    /**
+     * How the status text starts, with active false, when a turn finished normally and the agent
+     * waits for input. The chat's auto continue sends its review message on this text.
+     */
+    String TURN_COMPLETED = "Turn completed";
+
     interface Listener {
         void loaded(SessionData data, boolean writable);
         void status(String text, boolean active);
