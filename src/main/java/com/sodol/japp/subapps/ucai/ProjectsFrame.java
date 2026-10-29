@@ -108,8 +108,8 @@ public final class ProjectsFrame extends SingletonFrame implements DS_SingleRowC
         tree.addListener(SWT.DefaultSelection, new Listener() {
             @Override public void handleEvent(Event event) {
                 Session session = selectedSession();
-                if (session == null) subapp.editProject(selectedProject(), -1);
-                else subapp.openSession(session.id());
+                if (session != null) subapp.openSession(session.id());
+                else if (event.item instanceof TreeItem) toggleExpanded((TreeItem) event.item);
             }
         });
         tree.addListener(SWT.MenuDetect, new Listener() {
@@ -420,6 +420,18 @@ public final class ProjectsFrame extends SingletonFrame implements DS_SingleRowC
             topId = String.valueOf(tree.getTopItem().getData());
         }
         saveCfg();
+    }
+
+    /** Double-click on a project: SWT suppresses the native toggle once DefaultSelection is hooked, so do it here. */
+    private void toggleExpanded(TreeItem item) {
+        if (item.getItemCount() == 0) return;
+        boolean expand = !item.getExpanded();
+        item.setExpanded(expand);
+        // setExpanded fires no Expand/Collapse event, so record the state directly.
+        String id = String.valueOf(item.getData());
+        if (expand) collapsed.remove(id);
+        else collapsed.add(id);
+        saveViewState();
     }
 
     private void restoreCollapsed() {
