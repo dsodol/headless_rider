@@ -239,7 +239,7 @@ public final class AnthropicAgent implements SessionAgent {
     /** Validates everything a request needs before any user input is recorded. */
     private String prepare() throws Exception {
         data = store.load(sessionId);
-        if (data.session().archived()) throw new IllegalStateException("Restore this session before continuing it.");
+        if (data.session().effectiveArchived()) throw new IllegalStateException("Restore this session before continuing it.");
         Path directory = SessionDirectory.require(data.session().workingDirectory());
         settings.effectiveBaseUrl(data.config().baseUrl);
         String key = settings.apiKey();

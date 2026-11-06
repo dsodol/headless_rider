@@ -140,6 +140,14 @@ public enum AgentType {
             case QWEN -> "qwen_session";
         };
     }
+    /** The event table of an API agent, whose events are its whole conversation; null for CLI agents. */
+    public String apiEventTable() {
+        return switch (this) {
+            case CODEX, CODEX_TERMINAL, CLAUDE -> null;
+            case ANTHROPIC -> "anthropic_event";
+            case QWEN -> "qwen_event";
+        };
+    }
     public SessionAgent agent(ProjectStore projects, UUID id, SessionAgent.Listener listener, List<String> command) {
         return agent(projects, id, listener, command, new AgentHomes());
     }

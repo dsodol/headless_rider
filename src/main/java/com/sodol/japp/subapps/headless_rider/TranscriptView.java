@@ -142,6 +142,7 @@ public class TranscriptView extends Composite {
     /** Displayed item to the stored event it came from, for "Locate in raw". */
     private final Map<String, Long> sequences = new HashMap<>();
     private Consumer<Long> locateHandler;
+    private java.util.function.BiConsumer<Menu, String> itemMenuExtender;
     private long pendingLocate;  // event awaited while the journal is still being read; 0 when none
 
     private Supplier<List<Path>> trackedFiles = List::of;
@@ -685,6 +686,9 @@ public class TranscriptView extends Composite {
      */
     public void setLocateHandler(Consumer<Long> handler) { locateHandler = handler; }
 
+    /** Lets the owner add items to an entry's right-click menu, given the entry's display id. */
+    public void setItemMenuExtender(java.util.function.BiConsumer<Menu, String> extender) { itemMenuExtender = extender; }
+
     /**
      * Scroll this (raw) view to the event an item came from and flash it. The journal may not have
      * been read that far yet, so an absent event is remembered and revealed as soon as it renders.
@@ -727,6 +731,12 @@ public class TranscriptView extends Composite {
         copy.addListener(SWT.Selection, new Listener() {
             @Override public void handleEvent(Event event) { copyToClipboard(selection); }
         });
+        if (itemMenuExtender != null) {
+            int before = menu.getItemCount();
+            MenuItem separator = new MenuItem(menu, SWT.SEPARATOR);
+            itemMenuExtender.accept(menu, itemId);
+            if (menu.getItemCount() == before + 1) separator.dispose(); // the owner added nothing for this item
+        }
         Long event = sequences.get(itemId);
         if (locateHandler != null && event != null && event > 0) {
             final long sequence = event;

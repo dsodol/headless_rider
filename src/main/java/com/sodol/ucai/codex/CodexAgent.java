@@ -165,11 +165,11 @@ public final class CodexAgent implements SessionAgent {
         if (data == null) load();
         reserveInput();
         flushRecords();
-        if (store.sessions().load(sessionId).archived()) throw new IllegalStateException("Restore this session before continuing it.");
+        if (store.sessions().load(sessionId).effectiveArchived()) throw new IllegalStateException("Restore this session before continuing it.");
         if (connected && client != null && client.isAlive()) return;
         stopProcess();
         data = store.load(sessionId);
-        if (data.session().archived()) throw new IllegalStateException("Restore this session before continuing it.");
+        if (data.session().effectiveArchived()) throw new IllegalStateException("Restore this session before continuing it.");
         Path cwd = SessionDirectory.require(data.session().workingDirectory());
         listener.status(data.threadId() == null ? "Starting Codex…" : "Resuming Codex…", true);
         CodexConfig config = data.config();

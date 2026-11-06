@@ -777,27 +777,52 @@ public class UcaiSubapp extends Subapp implements DS_SingleRowCfg, com.sodol.jap
         if (frame instanceof SessionChatFrame chat) sessionFrames.remove(chat.id());
     }
 
+    /** The session and every branch below it, from the loaded list, parents first. */
+    private List<com.sodol.ucai.session.Session> subtree(com.sodol.ucai.session.Session root) {
+        List<com.sodol.ucai.session.Session> result = new ArrayList<>();
+        result.add(root);
+        for (int i = 0; i < result.size(); i++) {
+            for (com.sodol.ucai.session.Session session : sessions) {
+                if (result.get(i).id().equals(session.parentId())) result.add(session);
+            }
+        }
+        return result;
+    }
+
+    /** Archiving a session archives its branches, so every tab in the subtree must be closed. */
     public void archiveSession(final com.sodol.ucai.session.Session session) {
         if (busy) return;
-        if (sessionFrames.containsKey(session.id())) {
-            showError(new IllegalStateException("Close the session tab before archiving or restoring it."));
-            return;
+        for (com.sodol.ucai.session.Session member : subtree(session)) {
+            if (sessionFrames.containsKey(member.id())) {
+                showError(new IllegalStateException(member.id().equals(session.id())
+                        ? "Close the session tab before archiving or restoring it."
+                        : "Close the tab of branch " + member.label() + " before archiving or restoring this session."));
+                return;
+            }
         }
         execute("Updating session", false, new DatabaseWork() {
             @Override public void run(ProjectStore store) throws Exception {
-                new SessionStore(store.database(), store.schema()).archive(session.id(), session.revision(), !session.archived());
+                new SessionStore(store.database(), store.schema()).archive(session.id(), session.revision(), !session.effectiveArchived());
             }
         }, null);
     }
 
+    /** Deletes the session and its branches; their open tabs close first. */
     public void deleteSession(final com.sodol.ucai.session.Session session) {
         if (busy) return;
-        if (confirm("Delete Session", "Permanently delete session '" + session.label()
-                + "' from UCAI, including its saved conversation and draft?\n\n"
-                + "Its open chat will close. Native Codex/Claude history and project files will stay on disk.\n"
+        final List<com.sodol.ucai.session.Session> tree = subtree(session);
+        String branches = tree.size() == 1 ? "" : tree.size() == 2 ? " and its branch" : " and its " + (tree.size() - 1) + " branches";
+        if (confirm("Delete Session", "Permanently delete session '" + session.label() + "'" + branches
+                + " from UCAI, including the saved conversation and draft?\n\n"
+                + "Open chats will close. Native Codex/Claude history and project files will stay on disk.\n"
                 + "Qwen and Claude API sessions have no native history; their conversation exists only in UCAI.",
                 SWT.YES | SWT.NO) != SWT.YES) return;
-        final Runnable remove = new Runnable() {
+        List<SessionChatFrame> open = new ArrayList<>();
+        for (com.sodol.ucai.session.Session member : tree) {
+            SessionChatFrame frame = sessionFrames.get(member.id());
+            if (frame != null && !frame.isDisposed()) open.add(frame);
+        }
+        closeFrames(open, new Runnable() {
             @Override public void run() {
                 execute("Deleting session", false, new DatabaseWork() {
                     @Override public void run(ProjectStore store) throws Exception {
@@ -807,15 +832,18 @@ public class UcaiSubapp extends Subapp implements DS_SingleRowCfg, com.sodol.jap
                     @Override public void run() { projectsFrame.select(session.projectId()); }
                 });
             }
-        };
-        SessionChatFrame frame = sessionFrames.get(session.id());
-        if (frame == null || frame.isDisposed()) { remove.run(); return; }
+        });
+    }
+
+    /** Closes the frames one after another, saving each; then runs only if all of them closed. */
+    private void closeFrames(final List<SessionChatFrame> open, final Runnable then) {
+        if (open.isEmpty()) { then.run(); return; }
         setBusy(true);
         try {
-            frame.closeAfterSaving(new java.util.function.Consumer<Boolean>() {
+            open.get(0).closeAfterSaving(new java.util.function.Consumer<Boolean>() {
                 @Override public void accept(Boolean closed) {
                     setBusy(false);
-                    if (closed) remove.run();
+                    if (closed) closeFrames(open.subList(1, open.size()), then);
                 }
             });
         } catch (RuntimeException error) {
@@ -824,28 +852,81 @@ public class UcaiSubapp extends Subapp implements DS_SingleRowCfg, com.sodol.jap
         }
     }
 
+    /**
+     * Branches a Claude API or Qwen session into a new session under it. beforeTurn is the
+     * submission to branch before, whose text becomes the branch's draft; null copies the whole
+     * conversation. The new session opens when done.
+     */
+    public void branchSession(final com.sodol.ucai.session.Session session, final String beforeTurn) {
+        if (busy) return;
+        if (!AgentType.of(session).isApi()) {
+            showError(new IllegalArgumentException("Only Claude API and Qwen sessions can be branched."));
+            return;
+        }
+        if (catalog.isArchived(session.projectId())) {
+            showError(new IllegalStateException("Restore the project before branching its sessions."));
+            return;
+        }
+        String note = (beforeTurn == null
+                ? "The branch gets a copy of the whole conversation."
+                : "The branch gets the conversation before this message; the message goes into its input to edit and send.")
+                + "\nIt shares this session's working directory: files changed later are not branched.";
+        nameDialog("Branch Session", session.name() + " (branch)", "Branch", note, new java.util.function.BiConsumer<String, Shell>() {
+            @Override public void accept(final String value, final Shell dialog) {
+                final UUID[] created = new UUID[1];
+                execute("Branching session", false, new DatabaseWork() {
+                    @Override public void run(ProjectStore store) throws Exception {
+                        created[0] = new SessionStore(store.database(), store.schema()).branch(session.id(), value, beforeTurn);
+                    }
+                }, new Runnable() {
+                    @Override public void run() {
+                        dialog.dispose();
+                        projectsFrame.select(created[0]);
+                        openSession(created[0]);
+                    }
+                });
+            }
+        });
+    }
+
     public void renameSession(final com.sodol.ucai.session.Session session) {
         if (busy) return;
-        final Shell dialog = new Shell(app.getShell(), SWT.DIALOG_TRIM | SWT.APPLICATION_MODAL);
-        dialog.setText("Rename Session");
-        dialog.setLayout(new GridLayout(2, false));
-        final Text name = new Text(dialog, SWT.BORDER | SWT.SINGLE);
-        name.setText(session.name());
-        GridData data = new GridData(SWT.FILL, SWT.CENTER, true, false);
-        data.horizontalSpan = 2;
-        data.widthHint = 400;
-        name.setLayoutData(data);
-        Button save = new Button(dialog, SWT.PUSH);
-        save.setText("Save");
-        save.addListener(SWT.Selection, new Listener() {
-            @Override public void handleEvent(Event event) {
-                if (busy) return;
-                final String value = name.getText();
+        nameDialog("Rename Session", session.name(), "Save", null, new java.util.function.BiConsumer<String, Shell>() {
+            @Override public void accept(final String value, Shell dialog) {
                 execute("Renaming session", false, new DatabaseWork() {
                     @Override public void run(ProjectStore store) throws Exception {
                         new SessionStore(store.database(), store.schema()).rename(session.id(), session.revision(), value);
                     }
                 }, dialog::dispose);
+            }
+        });
+    }
+
+    /** A one-field name dialog with an optional note; save gets the name and closes the dialog itself on success. */
+    private void nameDialog(String title, String initial, String saveText, String note,
+                            final java.util.function.BiConsumer<String, Shell> save) {
+        final Shell dialog = new Shell(app.getShell(), SWT.DIALOG_TRIM | SWT.APPLICATION_MODAL);
+        dialog.setText(title);
+        dialog.setLayout(new GridLayout(2, false));
+        if (note != null) {
+            Label label = new Label(dialog, SWT.WRAP);
+            label.setText(note);
+            GridData noteData = new GridData(SWT.FILL, SWT.CENTER, true, false);
+            noteData.horizontalSpan = 2;
+            noteData.widthHint = 400;
+            label.setLayoutData(noteData);
+        }
+        final Text name = new Text(dialog, SWT.BORDER | SWT.SINGLE);
+        name.setText(initial);
+        GridData data = new GridData(SWT.FILL, SWT.CENTER, true, false);
+        data.horizontalSpan = 2;
+        data.widthHint = 400;
+        name.setLayoutData(data);
+        Button ok = new Button(dialog, SWT.PUSH);
+        ok.setText(saveText);
+        ok.addListener(SWT.Selection, new Listener() {
+            @Override public void handleEvent(Event event) {
+                if (!busy) save.accept(name.getText(), dialog);
             }
         });
         Button cancel = new Button(dialog, SWT.PUSH);
@@ -856,7 +937,7 @@ public class UcaiSubapp extends Subapp implements DS_SingleRowCfg, com.sodol.jap
         dialog.addListener(SWT.Close, new Listener() {
             @Override public void handleEvent(Event event) { event.doit = !busy; }
         });
-        dialog.setDefaultButton(save);
+        dialog.setDefaultButton(ok);
         dialog.pack();
         dialog.open();
         name.selectAll();

@@ -184,7 +184,12 @@ public final class ProjectsFrame extends SingletonFrame implements DS_SingleRowC
             menuItem(menu, "Rename Session...", new Runnable() {
                 @Override public void run() { subapp.renameSession(session); }
             });
-            menuItem(menu, session.archived() ? "Restore Session" : "Archive Session", new Runnable() {
+            if (com.sodol.ucai.session.AgentType.of(session).isApi() && !session.effectiveArchived()) {
+                menuItem(menu, "Branch Session...", new Runnable() {
+                    @Override public void run() { subapp.branchSession(session, null); }
+                });
+            }
+            menuItem(menu, session.effectiveArchived() ? "Restore Session" : "Archive Session", new Runnable() {
                 @Override public void run() { subapp.archiveSession(session); }
             });
             menuItem(menu, "Delete Session...", new Runnable() {
@@ -329,7 +334,7 @@ public final class ProjectsFrame extends SingletonFrame implements DS_SingleRowC
                     + (project.primaryDirectory == null ? "" : project.primaryDirectory);
             boolean match = text.toLowerCase(Locale.ROOT).contains(needle);
             for (Session session : subapp.sessions()) {
-                if (session.projectId().equals(project.id) && (!session.archived() || showArchivedSessions)
+                if (session.projectId().equals(project.id) && (!session.effectiveArchived() || showArchivedSessions)
                         && session.label().toLowerCase(Locale.ROOT).contains(needle)) match = true;
             }
             if (!match) continue;
@@ -356,19 +361,39 @@ public final class ProjectsFrame extends SingletonFrame implements DS_SingleRowC
             item.setData(project.id);
             item.setText(project.name + (catalog.isArchived(project.id) ? " [archived]" : ""));
             addChildren(item, project.id, visible);
-            for (Session session : subapp.sessions()) {
-                if (!session.projectId().equals(project.id) || (session.archived() && !showArchivedSessions)) continue;
-                String needle = query.toLowerCase(Locale.ROOT).trim();
-                String haystack = catalog.displayPath(project.id) + " " + project.description + " "
-                        + (project.primaryDirectory == null ? "" : project.primaryDirectory) + " " + session.label();
-                if (!haystack.toLowerCase(Locale.ROOT).contains(needle)) continue;
-                TreeItem chat = new TreeItem(item, SWT.NONE);
-                chat.setData(session.id());
-                chat.setText(session.label() + " · " + com.sodol.ucai.session.AgentType.of(session).label
-                        + (session.archived() ? " [archived]" : ""));
-            }
+            addSessions(item, project, null);
             item.setExpanded(!collapsed.contains(project.id.toString()));
         }
+    }
+
+    /** A project's sessions as a tree: each session's branches under it. */
+    private void addSessions(TreeItem parent, Project project, UUID parentSession) {
+        for (Session session : subapp.sessions()) {
+            if (!session.projectId().equals(project.id) || !java.util.Objects.equals(session.parentId(), parentSession)) continue;
+            if (!sessionVisible(session, project)) continue;
+            TreeItem chat = new TreeItem(parent, SWT.NONE);
+            chat.setData(session.id());
+            chat.setText(session.label() + " · " + com.sodol.ucai.session.AgentType.of(session).label
+                    + (session.effectiveArchived() ? " [archived]" : ""));
+            addSessions(chat, project, session.id());
+            if (chat.getItemCount() > 0) chat.setExpanded(!collapsed.contains(session.id().toString()));
+        }
+    }
+
+    /**
+     * Shown unless archived (itself or through a parent) while archived sessions are hidden, and
+     * when the filter matches it or one of its branches, which keeps the branch's parents in view.
+     */
+    private boolean sessionVisible(Session session, Project project) {
+        if (session.effectiveArchived() && !showArchivedSessions) return false;
+        String needle = query.toLowerCase(Locale.ROOT).trim();
+        String haystack = catalog.displayPath(project.id) + " " + project.description + " "
+                + (project.primaryDirectory == null ? "" : project.primaryDirectory) + " " + session.label();
+        if (haystack.toLowerCase(Locale.ROOT).contains(needle)) return true;
+        for (Session branch : subapp.sessions()) {
+            if (session.id().equals(branch.parentId()) && sessionVisible(branch, project)) return true;
+        }
+        return false;
     }
 
     private TreeItem find(TreeItem[] items, String id) {

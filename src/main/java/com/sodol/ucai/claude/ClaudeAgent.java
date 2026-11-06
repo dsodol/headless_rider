@@ -133,7 +133,7 @@ public final class ClaudeAgent implements SessionAgent {
             reserveInput();
             flushRecords();
             data = store.load(sessionId);
-            if (data.session().archived()) throw new IllegalStateException("Restore this session before continuing it.");
+            if (data.session().effectiveArchived()) throw new IllegalStateException("Restore this session before continuing it.");
             Path directory = SessionDirectory.require(data.session().workingDirectory());
             if (client != null && client.isAlive()) return;
             stopProcess();

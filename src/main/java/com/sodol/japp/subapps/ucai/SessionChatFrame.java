@@ -268,6 +268,22 @@ public final class SessionChatFrame extends ContentFrame implements DS_SingleRow
                 rawMessages.locate(sequence);
             }
         });
+        // An API session's saved events are its whole conversation, so it can branch before any of your messages.
+        if (type.isApi()) {
+            transcript.setItemMenuExtender(new BiConsumer<Menu, String>() {
+                @Override public void accept(Menu menu, String itemId) {
+                    if (!itemId.startsWith("user:") || data == null) return;
+                    final String turn = itemId.substring("user:".length());
+                    final Session source = data.session();
+                    MenuItem branch = new MenuItem(menu, SWT.PUSH);
+                    branch.setText("Branch from here...");
+                    branch.setEnabled(!source.effectiveArchived());
+                    branch.addListener(SWT.Selection, new Listener() {
+                        @Override public void handleEvent(Event event) { subapp.branchSession(source, turn); }
+                    });
+                }
+            });
+        }
         if (type == AgentType.CODEX_TERMINAL) buildTerminal();
         if (type == AgentType.CLAUDE) {
             CTabItem observerTab = new CTabItem(tabs, SWT.NONE);
@@ -1046,7 +1062,7 @@ public final class SessionChatFrame extends ContentFrame implements DS_SingleRow
     public void metadata(Session session) {
         if (data == null || !session.id().equals(id())) return;
         data = data.withSession(session);
-        writable = writable && !session.archived();
+        writable = writable && !session.effectiveArchived();
         if (input != null) input.setEnabled(inputUsable());
         updateDetails();
     }
@@ -1323,7 +1339,7 @@ public final class SessionChatFrame extends ContentFrame implements DS_SingleRow
                             sessionId, type, canWrite, loaded.session().archived(), loaded.nativeId() != null, loaded.revision(),
                             loaded.draft().path("text").asText().length(), loaded.draft().path("files").size());
                     data = loaded;
-                    writable = canWrite && !loaded.session().archived();
+                    writable = canWrite && !loaded.session().effectiveArchived();
                     if (input == null) buildChat();
                     input.setEnabled(inputUsable() && !closing);
                     updateDetails();

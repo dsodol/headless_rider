@@ -20,7 +20,7 @@ All tables sit in the schema `ucai_project_management` (constant `ProjectStore.S
 | Table | Created by | Content |
 |-------|------------|---------|
 | `project` | `ProjectStore` | Project catalogue, defaults, prompt libraries |
-| `session` | `SessionStore.initialize` | Common metadata: id, project, number, name, ai, agent type, working directory, state, archived, revision |
+| `session` | `SessionStore.initialize` | Common metadata: id, project, number, name, ai, agent type, working directory, state, archived, revision; for a branch, `parent_session_id` (the session it was made from) and `branch_sequence` (the first of the parent's events it did not copy). A session counts as archived while it or any session above it is (`Session.effectiveArchived`) |
 | `claude_session` | `ClaudeStore.initialize` | Claude config (jsonb), native session id, draft, next event number |
 | `claude_event` | `ClaudeStore.initialize` | The journalled protocol events: sequence, time, direction (`in`, `out`, `local`), payload (jsonb) |
 | `claude_http_command` | `SessionCommands` | Receipts for commands submitted through the HTTP API |
