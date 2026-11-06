@@ -280,7 +280,8 @@ public class HeadlessRiderFrame extends ContentFrame implements DS_SingleRowCfg 
                 while (el && !(el.dataset && el.dataset.itemId)) el = el.parentElement;
                 if (!el) return;
                 e.preventDefault();
-                window.chrome.webview.postMessage(JSON.stringify({type:'item-menu', id:el.dataset.itemId}));
+                window.chrome.webview.postMessage(JSON.stringify({type:'item-menu', id:el.dataset.itemId,
+                    selection:String(window.getSelection())}));
             });
             function toolSummary(name, inp) {
                 function trunc(s, n) { return s.length > n ? s.substring(0, n) + '...' : s; }

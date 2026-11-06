@@ -715,16 +715,28 @@ public class TranscriptView extends Composite {
                 + "setTimeout(function(){el.style.backgroundColor=previous;},1500);}");
     }
 
-    private void showItemMenu(String itemId) {
-        Long event = sequences.get(itemId);
-        if (locateHandler == null || event == null || event <= 0) return;
-        final long sequence = event;
+    /**
+     * The page cancels the browser's menu on a transcript item, so this menu has to offer Copy.
+     * The selection is read by the page at right-click time and passed in.
+     */
+    private void showItemMenu(String itemId, final String selection) {
         final Menu menu = new Menu(getShell(), SWT.POP_UP);
-        MenuItem locate = new MenuItem(menu, SWT.PUSH);
-        locate.setText("Locate in raw");
-        locate.addListener(SWT.Selection, new Listener() {
-            @Override public void handleEvent(Event selection) { locateHandler.accept(sequence); }
+        MenuItem copy = new MenuItem(menu, SWT.PUSH);
+        copy.setText("Copy");
+        copy.setEnabled(!selection.isEmpty());
+        copy.addListener(SWT.Selection, new Listener() {
+            @Override public void handleEvent(Event event) { copyToClipboard(selection); }
         });
+        Long event = sequences.get(itemId);
+        if (locateHandler != null && event != null && event > 0) {
+            final long sequence = event;
+            new MenuItem(menu, SWT.SEPARATOR);
+            MenuItem locate = new MenuItem(menu, SWT.PUSH);
+            locate.setText("Locate in raw");
+            locate.addListener(SWT.Selection, new Listener() {
+                @Override public void handleEvent(Event selected) { locateHandler.accept(sequence); }
+            });
+        }
         menu.addListener(SWT.Hide, new Listener() {
             @Override public void handleEvent(Event hidden) {
                 getDisplay().asyncExec(new Runnable() {
@@ -736,13 +748,23 @@ public class TranscriptView extends Composite {
         menu.setVisible(true);
     }
 
+    private void copyToClipboard(String text) {
+        org.eclipse.swt.dnd.Clipboard clipboard = new org.eclipse.swt.dnd.Clipboard(getDisplay());
+        try {
+            clipboard.setContents(new Object[] { text },
+                    new org.eclipse.swt.dnd.Transfer[] { org.eclipse.swt.dnd.TextTransfer.getInstance() });
+        } finally {
+            clipboard.dispose();
+        }
+    }
+
     private void onFileLink(String message) {
         if (isDisposed() || !pageReady) return;
         try {
             if (raw && RawMessages.copyMessage(message)) return;
             JsonNode request = JSON.readTree(message);
             if ("item-menu".equals(request.path("type").asText())) {
-                showItemMenu(request.path("id").asText());
+                showItemMenu(request.path("id").asText(), request.path("selection").asText(""));
                 return;
             }
             if (!"tracked-file".equals(request.path("type").asText())) return;
