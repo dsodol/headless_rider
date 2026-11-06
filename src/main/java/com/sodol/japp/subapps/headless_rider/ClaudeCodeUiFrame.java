@@ -117,6 +117,8 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
     private com.sodol.japp.subapps.codex_ui.CodexParticipantPanel codexParticipantPanel;
     private Path ccCwd; // the cwd CC was launched in (used to locate its transcript folder)
     @DS_ORM protected boolean transcriptShowAll = false; // surface system/redacted/unknown lines
+    @DS_ORM protected FastTrackCfg fastTrack = new FastTrackCfg(); // list under the transcript
+    private FastTrackSplit transcriptSplit;
 
     // HR-style input area below the tabs; submits into the interactive terminal.
     private ChatInputAreaWithAttachments inputArea;
@@ -390,7 +392,9 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
         transcriptTab = new CTabItem(tabFolder, SWT.NONE);
         transcriptTab.setText("Transcript");
         final HeadlessRiderSubapp hrSubappForTranscript = (HeadlessRiderSubapp) getOwnerSubapp();
-        transcriptView = new TranscriptView(tabFolder, getApp(), new TranscriptView.Source() {
+        // The transcript is a WebView2; it is created in its final parent rather than reparented later.
+        transcriptSplit = new FastTrackSplit(tabFolder);
+        transcriptView = new TranscriptView(transcriptSplit, getApp(), new TranscriptView.Source() {
             @Override
             public Path locate() {
                 return CcTranscriptReader.locate(hrSubappForTranscript.resolvedClaudeDataDir(), ccCwd, frameUuid);
@@ -410,7 +414,7 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
             transcriptShowAll = v;
             saveCfg(); // persist the toggle via the frame's @DS_ORM suffix
         });
-        transcriptTab.setControl(transcriptView);
+        transcriptTab.setControl(transcriptSplit);
 
         // First reveal of the tab: let the view snap to the bottom once it is sized.
         tabFolder.addListener(SWT.Selection, e -> {
@@ -425,6 +429,7 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
                 legacyTrackedFiles);
         transcriptView.setTrackedFiles(trackedFilesPanel::getTrackedPaths);
         legacyTrackedFiles = null;
+        transcriptSplit.attach(transcriptView, trackedFilesPanel, fastTrack, this::saveCfg);
 
         // Codex participant — an optional, fully isolated observer of this session. It only READS
         // this session's transcript and runs a separate `codex app-server` process; it never
@@ -1353,12 +1358,20 @@ public class ClaudeCodeUiFrame extends ContentFrame implements DS_SingleRowCfg {
     @Override
     public void onFrameStateChanged(FrameStateTransition t) {
         if (t.becameVisible() && trackedFilesPanel != null) trackedFilesPanel.refresh();
+        if (t.becameVisible() && transcriptSplit != null) transcriptSplit.refresh();
         if (t.becameVisible() && terminal != null && !terminal.isDisposed()) {
             terminal.focusTerminal();
         }
         if (t.becameHidden() && SnippetsFrame.getSnippetTarget() == this) {
             SnippetsFrame.registerSnippetTarget(null);
         }
+    }
+
+    /** The fast track height lives in the split until saved. */
+    @Override
+    public ObjectNode getPersistenceSuffix() {
+        if (transcriptSplit != null) transcriptSplit.captureWeights();
+        return super.getPersistenceSuffix();
     }
 
     @Override

@@ -135,6 +135,7 @@ public class TranscriptView extends Composite {
     private final Composite statusPanel;
     private final Label statusLabel;
     private final Label rawProgress;
+    private final Composite bar;
     private final Set<String> renderedRawItems = new HashSet<>();
     /** Rendered raw items by the stored event they show, so a locate can land on the next one. */
     private final java.util.TreeMap<Long, String> renderedRawEvents = new java.util.TreeMap<>();
@@ -204,7 +205,7 @@ public class TranscriptView extends Composite {
         layout.verticalSpacing = 0;
         setLayout(layout);
 
-        Composite bar = new Composite(this, SWT.NONE);
+        bar = new Composite(this, SWT.NONE);
         bar.setLayout(new GridLayout(raw ? 5 : 4, false));
         bar.setLayoutData(new GridData(SWT.FILL, SWT.TOP, true, false));
 
@@ -633,6 +634,21 @@ public class TranscriptView extends Composite {
             case CHANNEL -> "addMsg(" + HeadlessRiderFrame.toJs("Channel (" + en.toolName() + "):")
                     + ", 'role-tool', " + text + ", false, " + ts + ")";
         };
+    }
+
+    /**
+     * Add an owner's checkbox after the built-in toolbar controls. The owner keeps the state;
+     * onChanged runs on the UI thread with the new value.
+     */
+    public Button addBarCheck(String text, String tooltip, boolean selected, Consumer<Boolean> onChanged) {
+        Button check = new Button(bar, SWT.CHECK);
+        check.setText(text);
+        check.setToolTipText(tooltip);
+        check.setSelection(selected);
+        check.addListener(SWT.Selection, e -> onChanged.accept(check.getSelection()));
+        ((GridLayout) bar.getLayout()).numColumns++;
+        bar.layout(true);
+        return check;
     }
 
     /** The owner supplies the common panel's current chosen paths, without name transformations. */

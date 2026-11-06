@@ -12,6 +12,8 @@ import com.sodol.japp.shared.BlurbDialog;
 import com.sodol.japp.shared.TrackedFilesPanel;
 import com.sodol.japp.subapps.default_subapp.snippets.SnippetsFrame;
 import com.sodol.japp.subapps.headless_rider.ChatInputAreaWithAttachments;
+import com.sodol.japp.subapps.headless_rider.FastTrackCfg;
+import com.sodol.japp.subapps.headless_rider.FastTrackSplit;
 import com.sodol.japp.subapps.headless_rider.InputBackupDialog;
 import com.sodol.japp.subapps.headless_rider.InputBackupStore;
 import com.sodol.japp.subapps.headless_rider.TranscriptView;
@@ -70,6 +72,8 @@ public final class SessionChatFrame extends ContentFrame implements DS_SingleRow
     @DS_ORM protected int selectedTab;
     @DS_ORM protected int transcriptWeight = 4;
     @DS_ORM protected int inputWeight = 1;
+    /** Fast track section under the transcript, inside the Transcript tab. */
+    @DS_ORM protected FastTrackCfg fastTrack = new FastTrackCfg();
     static final String AUTO_CONTINUE_TEXT = "review, verify you completed the task in full, if not, continue. "
             + "If complete, call the " + TaskCompleteTool.NAME + " tool.";
     @DS_ORM protected boolean autoContinue;
@@ -100,6 +104,7 @@ public final class SessionChatFrame extends ContentFrame implements DS_SingleRow
     private CTabItem terminalTab;
     private CodexTerminalFollower follower;
     private TrackedFilesPanel trackedFiles;
+    private FastTrackSplit transcriptSplit;
     private CTabFolder tabs;
     private DS_SashForm sash;
     private Label header, status;
@@ -219,16 +224,22 @@ public final class SessionChatFrame extends ContentFrame implements DS_SingleRow
             case ANTHROPIC -> new AnthropicTranscript(new AnthropicStore(store), id());
             case QWEN -> new QwenTranscript(new QwenStore(store), id());
         };
-        transcript = new TranscriptView(tabs, getApp(), projection, type.label + ":", transcriptShowAll,
+        // The transcript is a WebView2; it is created in its final parent rather than reparented later.
+        transcriptSplit = new FastTrackSplit(tabs);
+        transcript = new TranscriptView(transcriptSplit, getApp(), projection, type.label + ":", transcriptShowAll,
                 new Consumer<Boolean>() {
                     @Override public void accept(Boolean value) { transcriptShowAll = value; }
                 });
-        transcriptTab.setControl(transcript);
+        transcriptTab.setControl(transcriptSplit);
         trackedFiles = new TrackedFilesPanel(tabs, getApp(), getClass().getName() + ":" + sessionId,
                 caption + " files", false, new Supplier<Text>() {
                     @Override public Text get() { return input == null || input.isDisposed() ? null : input.getInputText(); }
                 }, null);
         transcript.setTrackedFiles(trackedFiles::getTrackedPaths);
+        // UCAI saves its settings with the frame suffix, so a flip needs no immediate save.
+        transcriptSplit.attach(transcript, trackedFiles, fastTrack, new Runnable() {
+            @Override public void run() { }
+        });
         CTabItem propertiesTab = new CTabItem(tabs, SWT.NONE);
         propertiesTab.setText("Properties");
         Composite details = new Composite(tabs, SWT.NONE);
@@ -1142,6 +1153,7 @@ public final class SessionChatFrame extends ContentFrame implements DS_SingleRow
         debugLayout("frame state changed");
         if (transition.becameVisible() && trackedFiles != null) {
             trackedFiles.refresh();
+            transcriptSplit.refresh();
             if (tabs.getSelectionIndex() == 0) transcript.onRevealed();
             if (tabs.getSelection().getControl() == rawMessages) rawMessages.onRevealed();
             if (observer != null && tabs.getSelection().getControl() == observer) observer.onRevealed();
@@ -1164,6 +1176,7 @@ public final class SessionChatFrame extends ContentFrame implements DS_SingleRow
             transcriptWeight = weights[0];
             inputWeight = weights[1];
         }
+        if (transcriptSplit != null) transcriptSplit.captureWeights();
         if (tabs != null && !tabs.isDisposed()) selectedTab = tabs.getSelectionIndex();
         return super.getPersistenceSuffix();
     }

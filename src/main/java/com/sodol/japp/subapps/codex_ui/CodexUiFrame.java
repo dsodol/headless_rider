@@ -18,6 +18,8 @@ import com.sodol.japp.shared.TrackedFilesPanel;
 import com.sodol.japp.subapps.default_subapp.snippets.SnippetsFrame;
 import com.sodol.japp.subapps.headless_rider.CcTranscriptReader;
 import com.sodol.japp.subapps.headless_rider.ChatInputAreaWithAttachments;
+import com.sodol.japp.subapps.headless_rider.FastTrackCfg;
+import com.sodol.japp.subapps.headless_rider.FastTrackSplit;
 import com.sodol.japp.subapps.headless_rider.InputBackupDialog;
 import com.sodol.japp.subapps.headless_rider.InputBackupStore;
 import com.sodol.japp.subapps.headless_rider.SessionMcpConfig;
@@ -96,6 +98,7 @@ public class CodexUiFrame extends ContentFrame implements DS_SingleRowCfg {
     @DS_ORM protected String chatName;
     @DS_ORM protected String workingDirectory;
     @DS_ORM protected boolean transcriptShowAll = false; // surface context/turn/system lines
+    @DS_ORM protected FastTrackCfg fastTrack = new FastTrackCfg(); // list under the transcript
 
     // Launch configuration — restored from the session-file header, not @DS_ORM.
     private String initialPrompt;
@@ -122,6 +125,7 @@ public class CodexUiFrame extends ContentFrame implements DS_SingleRowCfg {
     // Transcript tab — the shared TranscriptView tails Codex's rollout; this frame supplies
     // only where the rollout is (needs codexSessionId) and how to parse it.
     private TranscriptView transcriptView;
+    private FastTrackSplit transcriptSplit;
     private CTabItem transcriptTab;
     private Path codexCwd; // the cwd Codex was launched in (matched against session_meta.cwd)
 
@@ -365,7 +369,9 @@ public class CodexUiFrame extends ContentFrame implements DS_SingleRowCfg {
         // Transcript tab — Codex's rollout, rendered by the shared TranscriptView.
         transcriptTab = new CTabItem(tabFolder, SWT.NONE);
         transcriptTab.setText("Transcript");
-        transcriptView = new TranscriptView(tabFolder, getApp(), new TranscriptView.Source() {
+        // The transcript is a WebView2; it is created in its final parent rather than reparented later.
+        transcriptSplit = new FastTrackSplit(tabFolder);
+        transcriptView = new TranscriptView(transcriptSplit, getApp(), new TranscriptView.Source() {
             @Override
             public Path locate() {
                 String id = codexSessionId;
@@ -386,7 +392,7 @@ public class CodexUiFrame extends ContentFrame implements DS_SingleRowCfg {
             transcriptShowAll = v;
             saveCfg(); // persist the toggle via the frame's @DS_ORM suffix
         });
-        transcriptTab.setControl(transcriptView);
+        transcriptTab.setControl(transcriptSplit);
         tabFolder.addListener(SWT.Selection, e -> {
             if (tabFolder.getSelection() == transcriptTab) {
                 transcriptView.onRevealed();
@@ -399,6 +405,7 @@ public class CodexUiFrame extends ContentFrame implements DS_SingleRowCfg {
                 legacyTrackedFiles);
         transcriptView.setTrackedFiles(trackedFilesPanel::getTrackedPaths);
         legacyTrackedFiles = null;
+        transcriptSplit.attach(transcriptView, trackedFilesPanel, fastTrack, this::saveCfg);
 
         // Properties tab.
         CTabItem propsTab = new CTabItem(tabFolder, SWT.NONE);
@@ -1051,12 +1058,20 @@ public class CodexUiFrame extends ContentFrame implements DS_SingleRowCfg {
     @Override
     public void onFrameStateChanged(FrameStateTransition t) {
         if (t.becameVisible() && trackedFilesPanel != null) trackedFilesPanel.refresh();
+        if (t.becameVisible() && transcriptSplit != null) transcriptSplit.refresh();
         if (t.becameVisible() && terminal != null && !terminal.isDisposed()) {
             terminal.focusTerminal();
         }
         if (t.becameHidden() && SnippetsFrame.getSnippetTarget() == this) {
             SnippetsFrame.registerSnippetTarget(null);
         }
+    }
+
+    /** The fast track height lives in the split until saved. */
+    @Override
+    public ObjectNode getPersistenceSuffix() {
+        if (transcriptSplit != null) transcriptSplit.captureWeights();
+        return super.getPersistenceSuffix();
     }
 
     @Override
