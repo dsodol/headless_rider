@@ -69,6 +69,15 @@ public final class AgentModels {
 
     public static String defaultLabel(AgentType type) { return type.label + " default"; }
 
+    /**
+     * Picker text for one choice: the display name with the id, e.g. "Fable 5.2 (fable)", because an
+     * alias alone does not say which version it runs; the bare id when the listing names nothing else.
+     */
+    public static String display(AgentType type, Choice choice) {
+        if (choice.id().isEmpty()) return defaultLabel(type);
+        return choice.label() == null || choice.label().isEmpty() ? choice.id() : choice.label();
+    }
+
     /** Shown until the agent's own catalogue can be read. */
     public static List<Choice> fallback(AgentType type) {
         List<Choice> choices = new ArrayList<>();

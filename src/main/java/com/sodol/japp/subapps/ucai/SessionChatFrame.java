@@ -702,11 +702,22 @@ public final class SessionChatFrame extends ContentFrame implements DS_SingleRow
         // Lets the transcript name the level an unpinned effort actually resolves to.
         if (projection instanceof CodexTranscript codex) codex.setModelDefaults(AgentModels.defaultEfforts(modelChoices));
         List<String> models = new ArrayList<>();
-        for (AgentModels.Choice choice : modelChoices) models.add(choice.id());
-        fill(modelCombo, models, config.model);
+        List<String> labels = new ArrayList<>();
+        for (AgentModels.Choice choice : modelChoices) {
+            models.add(choice.id());
+            labels.add(AgentModels.display(type, choice));
+        }
+        fill(modelCombo, models, labels, config.model);
         if (effortCombo != null && !effortCombo.isDisposed())
-            fill(effortCombo, AgentModels.efforts(type, modelChoices, config.model), config.effort);
+            fill(effortCombo, AgentModels.efforts(type, modelChoices, config.model), null, config.effort);
         updateModelControls();
+    }
+
+    /** A newer catalogue was saved, e.g. by Refresh in another dialog; the picker shows it at once. */
+    void modelCatalogueChanged(AgentType changed) {
+        if (type == null || isDisposed() || UcaiSubapp.catalogueOwner(type) != UcaiSubapp.catalogueOwner(changed)) return;
+        modelChoices = subapp.modelCatalogue(type);
+        refreshModelControls();
     }
 
     private void updateModelControls() {
@@ -733,13 +744,18 @@ public final class SessionChatFrame extends ContentFrame implements DS_SingleRow
         });
     }
 
-    private void fill(Combo combo, List<String> values, String selected) {
+    /** Data keeps the saved values; labels, when given, are shown in their place. A saved value not listed shows as itself. */
+    private void fill(Combo combo, List<String> values, List<String> labels, String selected) {
         List<String> choices = new ArrayList<>(values);
-        if (!choices.contains(selected)) choices.add(selected);
+        List<String> shown = new ArrayList<>(labels == null ? values : labels);
+        if (!choices.contains(selected)) { choices.add(selected); shown.add(selected); }
         combo.removeAll();
-        for (String value : choices) combo.add(value.isEmpty() ? AgentModels.defaultLabel(type) : value);
+        for (int i = 0; i < choices.size(); i++)
+            combo.add(choices.get(i).isEmpty() ? AgentModels.defaultLabel(type) : shown.get(i));
         combo.setData(choices);
         combo.select(Math.max(0, choices.indexOf(selected)));
+        // The status bar's layout caches the combo's width; a longer name would be cut off without this.
+        if (combo.getParent() != null) combo.getParent().layout(true);
     }
 
     @SuppressWarnings("unchecked")

@@ -48,6 +48,9 @@ public class ClaudeModelCatalogueChecks {
         equal("Fable 5.1 (fable)", fable.label(), "Display name with the alias");
         equal("claude-fable-5-1 · For your toughest challenges", fable.description(), "Alias names the model it resolves to");
         equal(List.of("", "low", "medium", "high", "xhigh", "max"), fable.efforts(), "Advertised efforts in order");
+        equal("Fable 5.1 (fable)", AgentModels.display(AgentType.CLAUDE, fable), "Picker shows the version an alias runs");
+        equal("Claude Code default", AgentModels.display(AgentType.CLAUDE, standard), "Picker shows the default entry by the agent's name");
+        equal("Haiku 4.5 (claude-haiku-4-5-20251001)", AgentModels.display(AgentType.CLAUDE, choices.get(2)), "Picker shows a full id with its name");
 
         AgentModels.Choice haiku = choices.get(2);
         equal("Fastest for quick answers", haiku.description(), "A full id is not repeated in its description");
@@ -66,6 +69,7 @@ public class ClaudeModelCatalogueChecks {
         List<AgentModels.Choice> choices = AgentModels.parse(AgentType.CLAUDE, JSON.readTree("{\"models\":[\"opus\",\"sonnet\"]}"));
         equal(List.of("", "opus", "sonnet"), choices.stream().map(AgentModels.Choice::id).toList(), "Plain names accepted");
         equal(List.of(), choices.get(1).efforts(), "A plain name advertises nothing");
+        equal("opus", AgentModels.display(AgentType.CLAUDE, choices.get(1)), "A plain name shows as itself");
     }
 
     private static void seed() throws Exception {

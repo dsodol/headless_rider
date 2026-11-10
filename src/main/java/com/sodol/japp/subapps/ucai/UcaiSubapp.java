@@ -104,7 +104,8 @@ public class UcaiSubapp extends Subapp implements DS_SingleRowCfg, com.sodol.jap
     // goes stale when a model ships, so each is read again once per run, whenever an agent is up.
     private final java.util.Set<AgentType> cataloguesRead = java.util.EnumSet.noneOf(AgentType.class);
 
-    private static AgentType catalogueOwner(AgentType type) {
+    /** The agent whose saved catalogue this agent uses; both Codex agents share one. */
+    static AgentType catalogueOwner(AgentType type) {
         return type == AgentType.CODEX_TERMINAL ? AgentType.CODEX : type;
     }
 
@@ -122,6 +123,8 @@ public class UcaiSubapp extends Subapp implements DS_SingleRowCfg, com.sodol.jap
         }
         cataloguesRead.add(catalogueOwner(type));
         saveCfg();
+        // Open tabs loaded their picker when they opened; a Refresh elsewhere would not reach them.
+        for (SessionChatFrame frame : new ArrayList<>(sessionFrames.values())) frame.modelCatalogueChanged(type);
     }
 
     @DS_ORM @DS_Label("Qwen API (key file: .qwen_api_key in the cloud storage directory)")

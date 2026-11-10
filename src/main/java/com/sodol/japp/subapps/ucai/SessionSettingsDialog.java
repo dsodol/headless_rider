@@ -271,20 +271,29 @@ public final class SessionSettingsDialog implements DS_SingleRowCfg {
         return catalogueSource == null ? AgentModels.fallback(agent) : catalogueSource.catalogue(agent);
     }
 
-    /** Items carry the value that is saved; the default entry names the agent it defers to. */
+    /**
+     * Items show each model's display name with its id, e.g. "Fable 5.2 (fable)", since an alias alone
+     * does not say which version it runs; the default entry names the agent it defers to.
+     */
     private void fillModels(String selected) {
         String value = selected == null ? "" : selected.trim();
         model.removeAll();
-        for (AgentModels.Choice choice : modelChoices)
-            model.add(choice.id().isEmpty() ? AgentModels.defaultLabel(type) : choice.id());
-        model.setText(value.isEmpty() ? AgentModels.defaultLabel(type) : value);
+        String shown = value;
+        for (AgentModels.Choice choice : modelChoices) {
+            model.add(AgentModels.display(type, choice));
+            if (choice.id().equals(value)) shown = AgentModels.display(type, choice);
+        }
+        model.setText(value.isEmpty() ? AgentModels.defaultLabel(type) : shown);
         updateEffortChoices();
     }
 
-    /** The typed text, with the default entry mapped back to the empty "agent decides" value. */
+    /** The saved value: a listed entry maps back to its id, the default entry to empty, typed text stays as typed. */
     private String chosenModel() {
         String text = model.getText().trim();
-        return text.equals(AgentModels.defaultLabel(type)) ? "" : text;
+        if (text.equals(AgentModels.defaultLabel(type))) return "";
+        for (AgentModels.Choice choice : modelChoices)
+            if (text.equals(AgentModels.display(type, choice))) return choice.id();
+        return text;
     }
 
     private void updateEffortChoices() {
