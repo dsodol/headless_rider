@@ -80,8 +80,8 @@ public final class AgentModels {
                         "gpt-5-codex", "gpt-5-codex-mini")) choices.add(new Choice(id, id));
             }
             case CLAUDE -> {
-                // Claude Code resolves its own aliases; the catalogue replaces these once connected.
-                for (String id : List.of("opus", "sonnet", "haiku", "claude-fable-5-1", "claude-opus-5-5",
+                // Claude Code resolves its own aliases, so they never go stale; the catalogue replaces these once read.
+                for (String id : List.of("opus", "fable", "sonnet", "haiku", "claude-fable-5-1", "claude-opus-5-5",
                         "claude-opus-5", "claude-sonnet-5")) choices.add(new Choice(id, id));
             }
             case ANTHROPIC -> {
@@ -123,13 +123,23 @@ public final class AgentModels {
                 }
             }
             case CLAUDE -> {
-                // The CLI reports its catalogue under models; data is accepted for forward compatibility.
+                // The CLI reports its catalogue under models, each entry naming the model in value
+                // ({value, resolvedModel, displayName, description, supportsEffort, supportedEffortLevels});
+                // data and the other id fields are accepted for forward compatibility.
                 JsonNode list = response.path("models").isArray() ? response.path("models") : response.path("data");
                 for (JsonNode model : list) {
-                    String id = model.isTextual() ? model.textValue() : text(model, "model", "id", "name");
+                    String id = model.isTextual() ? model.textValue() : text(model, "value", "model", "id", "name");
                     if (id.isEmpty()) continue;
-                    choices.add(model.isTextual() ? new Choice(id, id)
-                            : new Choice(id, label(model, id), model.path("description").asText(""), "", List.of()));
+                    if (model.isTextual()) { choices.add(new Choice(id, id)); continue; }
+                    String description = model.path("description").asText("");
+                    String resolved = text(model, "resolvedModel");
+                    // An alias names what it runs today, so a picker shows "fable" is still Fable 5.1.
+                    if (!resolved.isEmpty() && !resolved.equals(id))
+                        description = resolved + (description.isEmpty() ? "" : " · " + description);
+                    List<String> efforts = claudeEfforts(model);
+                    // The CLI's own "default" entry is UCAI's empty choice, which never passes --model.
+                    if (id.equals("default")) choices.set(0, new Choice(DEFAULT, defaultLabel(type), description, "", efforts));
+                    else choices.add(new Choice(id, label(model, id), description, "", efforts));
                 }
             }
             case ANTHROPIC -> {
@@ -157,6 +167,20 @@ public final class AgentModels {
             }
         }
         return choices.size() == 1 ? fallback(type) : choices;
+    }
+
+    /**
+     * Effort levels one Claude Code model accepts: its named levels; the full list when it supports
+     * effort without naming them; only the default when it supports none (the listing leaves
+     * supportsEffort out for those, as for Haiku 4.5).
+     */
+    private static List<String> claudeEfforts(JsonNode model) {
+        List<String> efforts = new ArrayList<>();
+        efforts.add(DEFAULT);
+        for (JsonNode level : model.path("supportedEffortLevels"))
+            if (level.isTextual() && !level.textValue().isEmpty() && !efforts.contains(level.textValue())) efforts.add(level.textValue());
+        if (efforts.size() > 1) return List.copyOf(efforts);
+        return model.path("supportsEffort").asBoolean(false) ? List.of() : List.of(DEFAULT);
     }
 
     private static String label(JsonNode model, String id) {

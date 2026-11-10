@@ -194,10 +194,7 @@ public final class CodexAgent implements SessionAgent {
                 throw new IllegalStateException("Could not start Codex. Install the Codex CLI and sign in with codex login.");
         }
         checkInterrupted();
-        ObjectNode init = obj();
-        init.putObject("clientInfo").put("name", "ucai").put("title", "UCAI").put("version", "1.0");
-        init.putObject("capabilities").put("experimentalApi", true);
-        rpc("initialize", init, 20000);
+        rpc("initialize", initializeParams(), 20000);
         if (!client.notify("initialized", obj())) throw new IllegalStateException("Codex initialization failed.");
         requireAccount(config);
         ObjectNode params = threadParams(config, cwd);
@@ -509,28 +506,45 @@ public final class CodexAgent implements SessionAgent {
         });
     }
 
-    /** Follows nextCursor so the catalogue is complete, and keeps it for the pair check below. */
+    /** Keeps the catalogue for the pair check below. */
     public CompletableFuture<Void> models(final Consumer<JsonNode> result) {
         return submitNative(new Work() {
             @Override public void run() throws Exception {
                 ensureConnected();
-                ObjectNode merged = obj();
-                ArrayNode data = merged.putArray("data");
-                String cursor = null;
-                for (int page = 0; page < 20; page++) {
-                    ObjectNode params = obj().put("limit", 100).put("includeHidden", false);
-                    if (cursor != null) params.put("cursor", cursor);
-                    JsonNode response = rpc("model/list", params, 20000);
-                    for (JsonNode model : response.path("data")) data.add(model);
-                    cursor = response.path("nextCursor").asText(null);
-                    if (cursor == null || cursor.isEmpty()) break;
-                }
-                merged.putNull("nextCursor");
+                ObjectNode merged = listModels(CodexAgent.this::rpc);
                 catalogue = com.sodol.ucai.session.AgentModels.parse(
                         com.sodol.ucai.session.AgentType.CODEX, merged);
                 result.accept(merged);
             }
         });
+    }
+
+    /** One app-server request; a session journals its calls, a one-off model read does not. */
+    public interface Rpc { JsonNode call(String method, ObjectNode params, long timeout) throws Exception; }
+
+    /** Follows nextCursor so the catalogue is complete; the pages merge into one model/list response. */
+    public static ObjectNode listModels(Rpc rpc) throws Exception {
+        ObjectNode merged = obj();
+        ArrayNode data = merged.putArray("data");
+        String cursor = null;
+        for (int page = 0; page < 20; page++) {
+            ObjectNode params = obj().put("limit", 100).put("includeHidden", false);
+            if (cursor != null) params.put("cursor", cursor);
+            JsonNode response = rpc.call("model/list", params, 20000);
+            for (JsonNode model : response.path("data")) data.add(model);
+            cursor = response.path("nextCursor").asText(null);
+            if (cursor == null || cursor.isEmpty()) break;
+        }
+        merged.putNull("nextCursor");
+        return merged;
+    }
+
+    /** The initialize request a session sends, so a one-off model read looks the same to Codex. */
+    public static ObjectNode initializeParams() {
+        ObjectNode init = obj();
+        init.putObject("clientInfo").put("name", "ucai").put("title", "UCAI").put("version", "1.0");
+        init.putObject("capabilities").put("experimentalApi", true);
+        return init;
     }
 
     /** Closing flushes events asynchronously. A null draft preserves the stored draft (e.g. while a frame is loading). */

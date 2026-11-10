@@ -100,16 +100,18 @@ public class UcaiSubapp extends Subapp implements DS_SingleRowCfg, com.sodol.jap
         }
     }
 
-    public boolean hasModelCatalogue(AgentType type) {
-        String saved = switch (type) {
-            case CODEX, CODEX_TERMINAL -> codexModelCatalogue;
-            case CLAUDE -> claudeModelCatalogue;
-            case ANTHROPIC -> anthropicModelCatalogue;
-            case QWEN -> qwenModelCatalogue;
-        };
-        return saved != null && !saved.isBlank();
+    // Catalogues read since this run started, by the agent that owns the saved list. A saved list
+    // goes stale when a model ships, so each is read again once per run, whenever an agent is up.
+    private final java.util.Set<AgentType> cataloguesRead = java.util.EnumSet.noneOf(AgentType.class);
+
+    private static AgentType catalogueOwner(AgentType type) {
+        return type == AgentType.CODEX_TERMINAL ? AgentType.CODEX : type;
     }
 
+    /** Whether this agent's catalogue was read since the app started. UI thread. */
+    public boolean modelCatalogueRead(AgentType type) { return cataloguesRead.contains(catalogueOwner(type)); }
+
+    /** UI thread. */
     public void saveModelCatalogue(AgentType type, com.fasterxml.jackson.databind.JsonNode response) {
         String json = response == null ? "" : response.toString();
         switch (type) {
@@ -118,6 +120,7 @@ public class UcaiSubapp extends Subapp implements DS_SingleRowCfg, com.sodol.jap
             case ANTHROPIC -> anthropicModelCatalogue = json;
             case QWEN -> qwenModelCatalogue = json;
         }
+        cataloguesRead.add(catalogueOwner(type));
         saveCfg();
     }
 
@@ -638,15 +641,70 @@ public class UcaiSubapp extends Subapp implements DS_SingleRowCfg, com.sodol.jap
                                 } catch (Exception error) { dialog.failed(error.getMessage()); }
                             }
                         });
-                // No agent exists yet, so the picker shows the last catalogue read from each agent.
+                // No agent exists yet, so the picker shows the last catalogue read from each agent,
+                // and Refresh starts the selected agent just long enough to list its models.
+                final SessionSettingsDialog dialog = newSessionDialog;
                 newSessionDialog.useModelCatalogue(new SessionSettingsDialog.CatalogueSource() {
                     @Override public java.util.List<com.sodol.ucai.session.AgentModels.Choice> catalogue(AgentType agent) {
                         return modelCatalogue(agent);
                     }
-                }, null);
+                }, new SessionSettingsDialog.ModelSource() {
+                    @Override public void models(AgentType agent,
+                                                 Consumer<java.util.List<com.sodol.ucai.session.AgentModels.Choice>> done,
+                                                 Consumer<String> failed) {
+                        readModelList(dialog, agent, done, failed);
+                    }
+                });
                 newSessionDialog.open();
             }
         });
+    }
+
+    /**
+     * Refresh in the New Session dialog. The dialog's unsaved settings for this agent decide its home,
+     * base URL and native options; its working directory is used when it exists. The agent runs on
+     * its own thread, since a CLI agent can take most of a minute to start.
+     */
+    private void readModelList(SessionSettingsDialog dialog, final AgentType agent,
+                               final Consumer<java.util.List<com.sodol.ucai.session.AgentModels.Choice>> done,
+                               final Consumer<String> failed) {
+        final SessionConfig config;
+        try { config = dialog.readConfig(); }
+        catch (Exception error) { failed.accept(error.getMessage()); return; }
+        Path typed = null;
+        try { if (!dialog.directory().isEmpty()) typed = Path.of(dialog.directory()); }
+        catch (java.nio.file.InvalidPathException error) { log.debug("Model list: ignoring working directory {}", dialog.directory()); }
+        final Path directory = typed != null && java.nio.file.Files.isDirectory(typed) ? typed : null;
+        final com.sodol.ucai.session.AgentHomes homes = agentHomes;
+        final com.sodol.ucai.qwen.QwenSettings qwen = qwenSettings();
+        final com.sodol.ucai.anthropic.AnthropicSettings anthropic = anthropicSettings();
+        final Display display = app.getDisplay();
+        Thread reader = new Thread(new Runnable() {
+            @Override public void run() {
+                try {
+                    final com.fasterxml.jackson.databind.JsonNode response =
+                            com.sodol.ucai.session.ModelListing.read(agent, config, directory, homes, qwen, anthropic);
+                    if (stopped || display.isDisposed()) return;
+                    display.asyncExec(new Runnable() {
+                        @Override public void run() {
+                            if (stopped) return;
+                            saveModelCatalogue(agent, response);
+                            done.accept(com.sodol.ucai.session.AgentModels.parse(agent, response));
+                        }
+                    });
+                } catch (final Exception error) {
+                    log.warn("Could not read the {} model list", agent.label, error);
+                    if (stopped || display.isDisposed()) return;
+                    display.asyncExec(new Runnable() {
+                        @Override public void run() {
+                            if (!stopped) failed.accept(error.getMessage() == null ? error.getClass().getSimpleName() : error.getMessage());
+                        }
+                    });
+                }
+            }
+        }, "ucai-model-list");
+        reader.setDaemon(true);
+        reader.start();
     }
 
     public void importCodexSession(final UUID projectId) {

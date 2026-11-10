@@ -26,7 +26,10 @@ import java.util.Map;
 /** Shared create/properties dialog. Edits stay open until the PostgreSQL save succeeds. */
 public final class SessionSettingsDialog implements DS_SingleRowCfg {
     public interface SaveAction { void save(SessionSettingsDialog dialog); }
-    /** Reads the agent's own model catalogue. Absent while creating, when no agent exists yet. */
+    /**
+     * Reads the agent's own model catalogue: a session asks its running agent; creation starts the
+     * selected agent just long enough to answer, with this dialog's settings.
+     */
     public interface ModelSource {
         void models(AgentType type, java.util.function.Consumer<List<AgentModels.Choice>> done,
                     java.util.function.Consumer<String> failed);
@@ -133,7 +136,7 @@ public final class SessionSettingsDialog implements DS_SingleRowCfg {
         model.setLayoutData(new GridData(SWT.FILL, SWT.CENTER, true, false));
         refreshModels = button(modelRow, "Refresh", this::readModelCatalogue);
         refreshModels.setEnabled(false);
-        refreshModels.setToolTipText("Read the model list from the running agent.");
+        refreshModels.setToolTipText("Ask the agent for its current model list. Without a running session, the agent is started briefly to answer.");
         modelChoices = AgentModels.fallback(type);
         fillModels(config.model);
         Listener modelChanged = new Listener() {
@@ -251,7 +254,7 @@ public final class SessionSettingsDialog implements DS_SingleRowCfg {
 
     /**
      * Seeds the picker with the catalogue last read from this agent, and enables Refresh when a
-     * running agent can be asked for a newer one. Creation passes a null source: no agent exists yet.
+     * source can ask the agent for a newer one. A null source leaves Refresh disabled.
      */
     public void useModelCatalogue(CatalogueSource seed, ModelSource source) {
         catalogueSource = seed;
@@ -302,11 +305,16 @@ public final class SessionSettingsDialog implements DS_SingleRowCfg {
         refreshModels.setText("Reading…");
         modelRow().layout(true);
         final String selected = chosenModel();
+        final AgentType asked = type;
         modelSource.models(type, new java.util.function.Consumer<List<AgentModels.Choice>>() {
             @Override public void accept(List<AgentModels.Choice> choices) {
                 if (shell.isDisposed()) return;
-                modelChoices = choices;
-                fillModels(selected);
+                // Creation allows switching agents during a read; the list then belongs to the agent
+                // switched away from, which picks it up from the saved catalogue when switched back.
+                if (asked == type) {
+                    modelChoices = choices;
+                    fillModels(selected);
+                }
                 modelsRead(null);
             }
         }, new java.util.function.Consumer<String>() {
@@ -504,7 +512,7 @@ public final class SessionSettingsDialog implements DS_SingleRowCfg {
             for (String line : betaHeaders.getText().split("[\\s,]+"))
                 if (!line.isBlank() && !config.betaHeaders.contains(line.trim())) config.betaHeaders.add(line.trim());
         } else {
-            result.effort = choice(effort);
+            result.effort = AgentModels.supports(modelChoices, result.model, choice(effort)) ? choice(effort) : "";
             ClaudeConfig config = (ClaudeConfig) result;
             config.permissionMode = choice(permissionMode);
             config.debug = debug.getSelection();

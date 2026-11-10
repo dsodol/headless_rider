@@ -1384,7 +1384,8 @@ public final class SessionChatFrame extends ContentFrame implements DS_SingleRow
                     }
                     // A submission proves the agent is running, so reading the catalogue here
                     // costs no extra launch and never happens merely from opening history.
-                    if (!catalogueRequested && !subapp.hasModelCatalogue(type)) {
+                    // Once per run, not once ever: a saved list misses models released since.
+                    if (!catalogueRequested && !subapp.modelCatalogueRead(type)) {
                         catalogueRequested = true;
                         readCatalogue();
                     }
