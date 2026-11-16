@@ -20,7 +20,7 @@ public final class QwenConfig extends SessionConfig {
     public int thinkingBudget;
     /** null leaves sampling temperature to the model. */
     public Double temperature;
-    /** 0 leaves the output limit to the model. */
+    /** 0 sends no limit; the API then uses the model's maximum output length. */
     public int maxTokens;
     /** Model/tool round trips allowed in one turn before UCAI stops the loop. */
     public int maxToolRounds = 50;
@@ -49,7 +49,7 @@ public final class QwenConfig extends SessionConfig {
         if (baseUrl != null && !baseUrl.isBlank() && !baseUrl.strip().startsWith("https://"))
             throw new IllegalArgumentException("Qwen base URL must use https://");
         if (thinkingBudget < 0) throw new IllegalArgumentException("Thinking budget must be 0 (model default) or positive.");
-        if (maxTokens < 0) throw new IllegalArgumentException("Max tokens must be 0 (model default) or positive.");
+        if (maxTokens < 0) throw new IllegalArgumentException("Max tokens must be 0 (model maximum) or positive.");
         if (temperature != null && (temperature < 0 || temperature > 2))
             throw new IllegalArgumentException("Temperature must be from 0 to 2.");
         if (contextWindow < 0) throw new IllegalArgumentException("Context window must be 0 (unknown) or positive.");

@@ -172,9 +172,10 @@ public class AnthropicAgentChecks {
     private static void config() {
         AnthropicConfig config = new AnthropicConfig();
         config.validate();
-        ObjectNode body = config.requestOptions();
+        equal(0, config.maxTokens, "New sessions send the model maximum");
+        ObjectNode body = config.requestOptions(128000);
         equal(AnthropicConfig.DEFAULT_MODEL, body.path("model").asText(), "Default model");
-        equal(32000, body.path("max_tokens").asInt(), "max_tokens always sent");
+        equal(128000, body.path("max_tokens").asInt(), "max_tokens always sent, as the agent resolved it");
         equal(true, body.path("stream").asBoolean(), "Streaming on");
         equal("adaptive", body.path("thinking").path("type").asText(), "A display choice alone sends adaptive thinking");
         equal("summarized", body.path("thinking").path("display").asText(), "Summarized display by default");
@@ -193,19 +194,21 @@ public class AnthropicAgentChecks {
         config.thinkingBudget = 500;
         rejected(config, "Budget below the API minimum");
         config.thinkingBudget = 40000;
+        config.validate(); // With the model maximum the limit is unknown until sending; the API checks it.
+        config.maxTokens = 32000;
         rejected(config, "Budget not below max_tokens");
         config.thinkingBudget = 10000;
         config.validate();
         equal(10000, config.thinkingOptions().path("budget_tokens").asInt(), "Budget sent in enabled mode");
         config.effort = "high";
-        equal("high", config.requestOptions().path("output_config").path("effort").asText(), "Effort under output_config");
+        equal("high", config.requestOptions(config.maxTokens).path("output_config").path("effort").asText(), "Effort under output_config");
         config.temperature = 0.3;
-        equal(0.3, config.requestOptions().path("temperature").asDouble(), "Temperature sent");
+        equal(0.3, config.requestOptions(config.maxTokens).path("temperature").asDouble(), "Temperature sent");
         config.temperature = 1.5;
         rejected(config, "Temperature above 1");
         config.temperature = null;
-        config.maxTokens = 0;
-        rejected(config, "max_tokens zero");
+        config.maxTokens = -1;
+        rejected(config, "max_tokens negative");
         config.maxTokens = 32000;
         config.mcpPort = 5;
         rejected(config, "MCP port on an API agent");
@@ -221,7 +224,7 @@ public class AnthropicAgentChecks {
         rejected(config, "Plain http base URL");
         config.baseUrl = null;
 
-        ObjectNode withTools = config.requestOptions();
+        ObjectNode withTools = config.requestOptions(config.maxTokens);
         config.parallelToolCalls = false;
         config.addTools(withTools, JSON.createArrayNode().add(JSON.createObjectNode().put("name", "read_file")));
         equal("auto", withTools.path("tool_choice").path("type").asText(), "Tool choice auto");

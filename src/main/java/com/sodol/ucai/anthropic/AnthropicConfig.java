@@ -27,12 +27,17 @@ public final class AnthropicConfig extends SessionConfig {
     public String thinkingMode = "default";
     /** Summarized by default so the transcript shows reasoning, as it does for the other agents. */
     public String thinkingDisplay = "summarized";
+    /** Sent for maxTokens 0 when the model's own maximum cannot be looked up; the API requires a number. */
+    public static final int FALLBACK_MAX_TOKENS = 32000;
     /** Used only with the enabled mode; the API requires at least 1024 and less than maxTokens. */
     public int thinkingBudget = 8192;
     /** null leaves sampling temperature to the model. */
     public Double temperature;
-    /** Required by the API: the hard limit on thinking plus reply text in one response. */
-    public int maxTokens = 32000;
+    /**
+     * The hard limit on thinking plus reply text in one response. 0 sends the model's own maximum,
+     * which the agent looks up from the API, so the limit follows a change of model.
+     */
+    public int maxTokens;
     /** Model/tool round trips allowed in one turn before UCAI stops the loop. */
     public int maxToolRounds = 50;
     public boolean parallelToolCalls = true;
@@ -64,10 +69,11 @@ public final class AnthropicConfig extends SessionConfig {
             throw new IllegalArgumentException("Thinking mode must be default, adaptive, disabled or enabled.");
         if (thinkingDisplay == null || !THINKING_DISPLAYS.contains(thinkingDisplay))
             throw new IllegalArgumentException("Thinking display must be default, summarized or omitted.");
-        if (maxTokens < 1) throw new IllegalArgumentException("Max output tokens must be positive; the API requires it.");
+        if (maxTokens < 0) throw new IllegalArgumentException("Max output tokens must be 0 (model maximum) or positive.");
         if ("enabled".equals(thinkingMode)) {
             if (thinkingBudget < 1024) throw new IllegalArgumentException("Thinking budget must be at least 1024 tokens.");
-            if (thinkingBudget >= maxTokens) throw new IllegalArgumentException("Thinking budget must be less than max output tokens.");
+            // With 0 the limit is only known when sending; the API checks the budget against it then.
+            if (maxTokens > 0 && thinkingBudget >= maxTokens) throw new IllegalArgumentException("Thinking budget must be less than max output tokens.");
         } else if (thinkingBudget < 0) throw new IllegalArgumentException("Thinking budget must be 0 or positive.");
         if ("disabled".equals(thinkingMode) && !"default".equals(thinkingDisplay))
             throw new IllegalArgumentException("Thinking display has no meaning when thinking is disabled; choose default.");
@@ -89,10 +95,13 @@ public final class AnthropicConfig extends SessionConfig {
         return text.toString();
     }
 
-    /** Request parameters other than system, messages and tools. */
-    public ObjectNode requestOptions() {
+    /**
+     * Request parameters other than system, messages and tools.
+     * @param outputLimit the max_tokens to send: maxTokens when set, else the model maximum the agent looked up
+     */
+    public ObjectNode requestOptions(int outputLimit) {
         ObjectNode body = JsonNodeFactory.instance.objectNode().put("model", effectiveModel())
-                .put("max_tokens", maxTokens).put("stream", true);
+                .put("max_tokens", outputLimit).put("stream", true);
         ObjectNode thinking = thinkingOptions();
         if (thinking != null) body.set("thinking", thinking);
         if (!effort.isEmpty()) body.putObject("output_config").put("effort", effort);

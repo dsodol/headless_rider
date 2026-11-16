@@ -610,7 +610,7 @@ public final class SessionSettingsDialog implements DS_SingleRowCfg {
                 effort = combo(nativeOptions, "Reasoning effort", AgentModels.efforts(type, modelChoices, chosenModel()), config.effort);
                 hint(nativeOptions, "Qwen accepts a reasoning effort or a thinking budget, not both; an effort clears the budget.");
                 thinkingBudget = text(nativeOptions, "Thinking budget (0 = model default)", Integer.toString(qwen.thinkingBudget), false);
-                maxTokens = text(nativeOptions, "Max output tokens (0 = model default)", Integer.toString(qwen.maxTokens), false);
+                maxTokens = text(nativeOptions, "Max output tokens (0 = model maximum)", Integer.toString(qwen.maxTokens), false);
                 temperature = text(nativeOptions, "Temperature (blank = model default)", qwen.temperature == null ? "" : qwen.temperature.toString(), false);
                 maxToolRounds = text(nativeOptions, "Max model rounds per turn", Integer.toString(qwen.maxToolRounds), false);
                 contextWindow = text(nativeOptions, "Context window tokens (0 = unknown)", Integer.toString(qwen.contextWindow), false);
@@ -626,7 +626,7 @@ public final class SessionSettingsDialog implements DS_SingleRowCfg {
                 hint(nativeOptions, "Default thinking is adaptive on current models, steered by effort; enabled is the fixed budget that models from 4.7 on reject. "
                         + "Summarized display shows the reasoning in the transcript; the API's own default hides it.");
                 thinkingBudget = text(nativeOptions, "Thinking budget (enabled mode only)", Integer.toString(anthropic.thinkingBudget), false);
-                maxTokens = text(nativeOptions, "Max output tokens (required)", Integer.toString(anthropic.maxTokens), false);
+                maxTokens = text(nativeOptions, "Max output tokens (0 = model maximum)", Integer.toString(anthropic.maxTokens), false);
                 temperature = text(nativeOptions, "Temperature (blank = model default)", anthropic.temperature == null ? "" : anthropic.temperature.toString(), false);
                 maxToolRounds = text(nativeOptions, "Max model rounds per turn", Integer.toString(anthropic.maxToolRounds), false);
                 contextWindow = text(nativeOptions, "Context window tokens (0 = unknown)", Integer.toString(anthropic.contextWindow), false);

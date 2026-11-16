@@ -1149,7 +1149,7 @@ public final class SessionChatFrame extends ContentFrame implements DS_SingleRow
                     + "\nAPI key file: " + subapp.qwenSettings().keyFile()
                     + "\nThinking: " + (qwen.enableThinking ? "On" + (qwen.thinkingBudget > 0 ? ", budget " + qwen.thinkingBudget : "") : "Off")
                     + "\nTemperature: " + (qwen.temperature == null ? "Model default" : qwen.temperature)
-                    + "\nMax output tokens: " + (qwen.maxTokens == 0 ? "Model default" : qwen.maxTokens)
+                    + "\nMax output tokens: " + (qwen.maxTokens == 0 ? "Model maximum (not sent)" : qwen.maxTokens)
                     + "\nMax model rounds per turn: " + qwen.maxToolRounds
                     + "\nContext window: " + (qwen.contextWindow == 0 ? "Unknown (tokens used are shown without a percentage)" : qwen.contextWindow)
                     + "\nParallel tool calls: " + qwen.parallelToolCalls;
@@ -1160,7 +1160,7 @@ public final class SessionChatFrame extends ContentFrame implements DS_SingleRow
                     + "\nAPI key file: " + subapp.anthropicSettings().keyFile()
                     + "\nThinking: " + (thinking == null ? "Model default (not sent)" : thinking.toString())
                     + "\nTemperature: " + (anthropic.temperature == null ? "Model default" : anthropic.temperature)
-                    + "\nMax output tokens: " + anthropic.maxTokens
+                    + "\nMax output tokens: " + (anthropic.maxTokens == 0 ? "Model maximum (looked up from the API)" : anthropic.maxTokens)
                     + "\nMax model rounds per turn: " + anthropic.maxToolRounds
                     + "\nContext window: " + (anthropic.contextWindow == 0 ? "Unknown (tokens used are shown without a percentage)" : anthropic.contextWindow)
                     + "\nParallel tool calls: " + anthropic.parallelToolCalls

@@ -15,12 +15,15 @@ import com.sodol.ucai.session.TranscriptMeta;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import java.lang.invoke.MethodHandles;
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.Connection;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -73,6 +76,10 @@ public final class AnthropicAgent implements SessionAgent {
     /** Tool calls of the current round that already have a saved result, in call order. Turn thread only. */
     private final Map<String, ObjectNode> results = new LinkedHashMap<>();
     private final Set<String> started = new HashSet<>();
+    /** Each model's own max_tokens limit by base URL and model, for maxTokens 0. Turn thread only. */
+    private final Map<String, Integer> modelLimits = new HashMap<>();
+    /** Limit lookups that failed in the running turn, so a failing endpoint is not asked every round. Turn thread only. */
+    private final Set<String> failedLimitLookups = new HashSet<>();
     private final Object lifecycle = new Object();
     private volatile AnthropicStore.Data data;
     private volatile Connection lease;
@@ -344,6 +351,7 @@ public final class AnthropicAgent implements SessionAgent {
         int round = 0;
         long turnStart = System.nanoTime();
         promptTokens = 0;
+        failedLimitLookups.clear();
         try {
             while (true) {
                 round++;
@@ -427,9 +435,46 @@ public final class AnthropicAgent implements SessionAgent {
         if (!content.isEmpty()) synchronized (messages) { messages.add(user); }
     }
 
+    /**
+     * The max_tokens to send: the configured number, else the model's own maximum from
+     * GET /v1/models/{model}, looked up once per model and base URL and noted in the Raw tab.
+     * The API requires a number, so when the lookup fails (a proxy without the models endpoint,
+     * say) the fixed fallback is sent and the lookup is tried again on the next turn. Turn thread.
+     */
+    private int outputLimit(String turn, int round, AnthropicConfig config, String baseUrl, String key) throws Exception {
+        if (config.maxTokens > 0) return config.maxTokens;
+        String model = config.effectiveModel();
+        String lookup = baseUrl + " " + model;
+        Integer known = modelLimits.get(lookup);
+        if (known != null) return known;
+        if (failedLimitLookups.contains(lookup)) return AnthropicConfig.FALLBACK_MAX_TOKENS;
+        AnthropicClient client = new AnthropicClient(baseUrl, key, config.betaHeaders);
+        call = client;
+        if (stopRequested) client.cancel();
+        String failure;
+        try {
+            int limit = client.get("/v1/models/" + URLEncoder.encode(model, StandardCharsets.UTF_8)).path("max_tokens").asInt(0);
+            if (limit > 0) {
+                modelLimits.put(lookup, limit);
+                trace("model-limit", turn, round, model + ": the model's maximum output is " + limit + " tokens");
+                return limit;
+            }
+            failure = "the model listing gives no max_tokens";
+        } catch (CancellationException stopped) {
+            throw stopped;
+        } catch (Exception error) {
+            failure = message(error);
+        } finally { call = null; }
+        failedLimitLookups.add(lookup);
+        log.warn("Anthropic session {}: no maximum output for {} ({}); sending {}", sessionId, model, failure, AnthropicConfig.FALLBACK_MAX_TOKENS);
+        trace("model-limit", turn, round, model + ": could not look up the maximum output (" + failure + "); sending "
+                + AnthropicConfig.FALLBACK_MAX_TOKENS + " for this turn");
+        return AnthropicConfig.FALLBACK_MAX_TOKENS;
+    }
+
     /** One streaming request; saves the complete assistant message (partial on Stop). */
     private Reply request(final String turn, final int round, AnthropicConfig config, String baseUrl, String key) throws Exception {
-        ObjectNode body = config.requestOptions();
+        ObjectNode body = config.requestOptions(outputLimit(turn, round, config, baseUrl, key));
         ObjectNode requestSettings = obj().put("turn", turn).put("round", round);
         for (String field : List.of("model", "max_tokens", "thinking", "output_config", "temperature"))
             if (body.has(field)) requestSettings.set(field, body.get(field));
